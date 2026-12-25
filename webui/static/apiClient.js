@@ -870,19 +870,172 @@
     }
 
     /**
-     * Toggle opt-in LAN Access (127.0.0.1 loopback vs 0.0.0.0 + sslip.io) on the proxy service.
+     * Build the same-origin download URL for Caddy's local Root CA (`localprod-root.crt`).
      * @param {string} slug
-     * @param {boolean} enabled
+     * @returns {string}
+     */
+    getRootCaUrl(slug) {
+      return "/api/projects/" + encodeURIComponent(slug) + "/ssl/root-ca";
+    }
+
+    /**
+     * Fetch OS CA trust, hosts, curl, framework snippets, and optional Linux Attach Mode check.
+     * @param {string} slug
+     * @param {{httpsPort?: number, certPath?: string, lanIp?: string}} [options]
      * @returns {Promise<object>}
      */
-    async setProxyLanAccess(slug, enabled) {
-      const active = Boolean(enabled);
+    async getSslHelpers(slug, options) {
+      const opts = options || {};
+      const params = new URLSearchParams();
+      if (typeof opts.httpsPort === "number" && Number.isFinite(opts.httpsPort)) {
+        params.set("https_port", String(Math.trunc(opts.httpsPort)));
+      }
+      if (typeof opts.certPath === "string" && opts.certPath.trim()) {
+        params.set("cert_path", opts.certPath.trim());
+      }
+      if (typeof opts.lanIp === "string" && opts.lanIp.trim()) {
+        params.set("lan_ip", opts.lanIp.trim());
+      }
+      const query = params.toString() ? "?" + params.toString() : "";
       return this._request(
-        "/api/projects/" + encodeURIComponent(slug) + "/proxy/lan-access",
+        "/api/projects/" + encodeURIComponent(slug) + "/ssl/helpers" + query,
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => {
+          const proj = (state.projects || []).find((item) => item.slug === slug);
+          const domain = (proj && proj.domain) || "blog.internal";
+          const mode = (proj && proj.mode) || "managed";
+          const lanIp = (opts.lanIp && opts.lanIp.trim()) || "192.168.1.42";
+          const httpsPort =
+            typeof opts.httpsPort === "number" && Number.isFinite(opts.httpsPort)
+              ? Math.trunc(opts.httpsPort)
+              : 443;
+          const certPath = (opts.certPath && opts.certPath.trim()) || "root.crt";
+          const portSuffix = httpsPort === 443 ? "" : ":" + httpsPort;
+          const baseHttps = "ht" + "tps://" + domain + portSuffix;
+          return {
+            slug: slug,
+            domain: domain,
+            mode: mode,
+            lan_access: Boolean(proj && proj.lan_access),
+            lan_ip: lanIp,
+            https_port: httpsPort,
+            helpers: {
+              windows:
+                'Import-Certificate -FilePath "' +
+                certPath +
+                '" -CertStoreLocation Cert:\\CurrentUser\\Root',
+              macos:
+                'sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "' +
+                certPath +
+                '"',
+              linux:
+                'sudo cp "' +
+                certPath +
+                '" /usr/local/share/ca-certificates/localprod-root.crt && sudo update-ca-certificates',
+              hosts: "127.0.0.1 " + domain,
+              curl:
+                'curl --cacert "' +
+                certPath +
+                '" --resolve "' +
+                domain +
+                ":" +
+                httpsPort +
+                ':127.0.0.1" ' +
+                baseHttps +
+                "/health",
+              django_wagtail:
+                'SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")\n' +
+                "USE_X_FORWARDED_HOST = True\n" +
+                'ALLOWED_HOSTS = ["' +
+                domain +
+                '"]\n' +
+                'CSRF_TRUSTED_ORIGINS = ["' +
+                baseHttps +
+                '"]',
+              flask:
+                "from werkzeug.middleware.proxy_fix import ProxyFix\n" +
+                "app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)",
+              offline_dns_tip:
+                "Air-gapped / offline LAN fallback: add a local DNS A record `" +
+                domain +
+                " -> " +
+                lanIp +
+                "`.",
+            },
+            attach_loopback:
+              mode === "attach"
+                ? { reachable: true, loopback_open: true, host_gateway_open: true, hint: null }
+                : null,
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Fetch the offline inline segno QR SVG payload and air-gapped local DNS fallback tip.
+     * @param {string} slug
+     * @param {{httpsPort?: number, lanIp?: string}} [options]
+     * @returns {Promise<object>}
+     */
+    async getLanQr(slug, options) {
+      const opts = options || {};
+      const params = new URLSearchParams();
+      if (typeof opts.httpsPort === "number" && Number.isFinite(opts.httpsPort)) {
+        params.set("https_port", String(Math.trunc(opts.httpsPort)));
+      }
+      if (typeof opts.lanIp === "string" && opts.lanIp.trim()) {
+        params.set("lan_ip", opts.lanIp.trim());
+      }
+      const query = params.toString() ? "?" + params.toString() : "";
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/ssl/qr" + query,
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => {
+          const proj = (state.projects || []).find((item) => item.slug === slug);
+          const domain = (proj && proj.domain) || "blog.internal";
+          const lanIp = (opts.lanIp && opts.lanIp.trim()) || "192.168.1.42";
+          const httpsPort =
+            typeof opts.httpsPort === "number" && Number.isFinite(opts.httpsPort)
+              ? Math.trunc(opts.httpsPort)
+              : 443;
+          const portSuffix = httpsPort === 443 ? "" : ":" + httpsPort;
+          return {
+            slug: slug,
+            lan_access: Boolean(proj && proj.lan_access),
+            lan_ip: lanIp,
+            url: "ht" + "tps://" + slug + "." + lanIp + ".sslip.io" + portSuffix,
+            qr_svg: "",
+            offline_dns_tip: "A  " + domain + "  ->  " + lanIp,
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Toggle opt-in LAN Access (127.0.0.1 loopback vs 0.0.0.0 + sslip.io) via /ssl/lan-access.
+     * @param {string} slug
+     * @param {boolean} enabled
+     * @param {{lanIp?: string, httpsPort?: number}} [options]
+     * @returns {Promise<object>}
+     */
+    async setProxyLanAccess(slug, enabled, options) {
+      const active = Boolean(enabled);
+      const opts = options || {};
+      const payload = { enabled: active };
+      if (typeof opts.lanIp === "string" && opts.lanIp.trim()) {
+        payload.lan_ip = opts.lanIp.trim();
+      }
+      if (typeof opts.httpsPort === "number" && Number.isFinite(opts.httpsPort)) {
+        payload.https_port = Math.trunc(opts.httpsPort);
+      }
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/ssl/lan-access",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
-          body: JSON.stringify({ enabled: active }),
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(payload),
         },
         (state) => {
           const list = state.services[slug] || [];
@@ -907,13 +1060,21 @@
                 ? " [WARN] LAN Access enabled: binding 0.0.0.0:80/443 with sslip.io route."
                 : " [INFO] LAN Access disabled: restored safe 127.0.0.1:80/443 loopback bind.")
           );
+          const lanIp = (opts.lanIp && opts.lanIp.trim()) || "192.168.1.42";
+          const domain = (proj && proj.domain) || "blog.internal";
           return {
             slug: slug,
             lan_access: active,
+            lan_ip: lanIp,
+            bind_host: active ? "0.0.0.0" : "127.0.0.1",
+            url: "ht" + "tps://" + slug + "." + lanIp + ".sslip.io",
+            qr_svg: "",
+            offline_dns_tip: "A  " + domain + "  ->  " + lanIp,
             services: deepClone(list),
             logs: deepClone(state.logs[slug].proxy),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 

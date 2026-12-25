@@ -509,6 +509,7 @@ class DockerManager:
         build: bool = True,
         pki_volume: str = DEFAULT_PKI_VOLUME,
         bind_host: str | None = None,
+        lan_ip: str | None = None,
         profiles: list[str] | None = None,
     ) -> list[ServiceState]:
         """Render runtime Compose/Caddy configs, launch stack (`up -d`), and return telemetry."""
@@ -556,6 +557,7 @@ class DockerManager:
             project_dir=resolved_project_dir,
             http_port=http_port,
             https_port=https_port,
+            lan_ip=lan_ip,
             pki_volume=pki_volume,
             bind_host=bind_host,
             include_env_file=include_env_file,

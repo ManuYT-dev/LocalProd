@@ -19,6 +19,7 @@ from localprod.api.routes.detect import router as detect_router
 from localprod.api.routes.docker import router as docker_router
 from localprod.api.routes.projects import router as projects_router
 from localprod.api.routes.shell import router as shell_router
+from localprod.api.routes.ssl import router as ssl_router
 from localprod.api.security import (
     CSRF_COOKIE_NAME,
     LOCALPROD_HOME_ENV,
@@ -220,6 +221,7 @@ def create_app(
     fastapi_app.include_router(config_router)
     fastapi_app.include_router(docker_router)
     fastapi_app.include_router(shell_router)
+    fastapi_app.include_router(ssl_router)
     fastapi_app.add_middleware(SecurityHeadersMiddleware, csp_policy=CONTENT_SECURITY_POLICY)
     fastapi_app.add_middleware(HostAllowlistMiddleware, allowed_hosts=hosts)
     return fastapi_app

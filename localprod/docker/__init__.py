@@ -16,16 +16,32 @@ from localprod.docker.pty_exec import (
     clamp_pty_dimensions,
     resolve_docker_endpoint,
 )
+from localprod.docker.ssl_ca import (
+    CADDY_ROOT_CA_CONTAINER_PATH,
+    build_sslip_url,
+    build_trust_helpers,
+    check_linux_attach_loopback,
+    detect_lan_ip,
+    extract_root_ca,
+    render_qr_svg,
+)
 
 __all__ = [
+    "CADDY_ROOT_CA_CONTAINER_PATH",
     "DockerError",
     "DockerManager",
     "DockerPtyExecClient",
     "PtyExecError",
     "RawExecStream",
     "WINDOWS_COMPOSE_FALLBACK",
+    "build_sslip_url",
+    "build_trust_helpers",
+    "check_linux_attach_loopback",
     "clamp_pty_dimensions",
     "compose_project_name",
+    "detect_lan_ip",
+    "extract_root_ca",
+    "render_qr_svg",
     "resolve_compose_cmd",
     "resolve_docker_endpoint",
 ]

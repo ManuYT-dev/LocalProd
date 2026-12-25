@@ -1307,9 +1307,16 @@
                   </div>
 
                   <div class="mt-3 flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-[#1E293B] dark:bg-[#0B0F17]">
-                    <!-- Strictly inline offline SVG QR placeholder (Commit 14 swaps in live segno SVG) -->
-                    <div class="shrink-0 rounded-md border border-slate-300 bg-white p-1.5 dark:border-[#1E293B]" aria-label="Offline QR code placeholder">
+                    <!-- Live segno inline SVG QR (via CSP-safe data URI) with offline mock SVG fallback -->
+                    <div class="shrink-0 rounded-md border border-slate-300 bg-white p-1.5 dark:border-[#1E293B]" aria-label="LAN access QR code">
+                      <img
+                        x-show="liveQrSvgDataUri"
+                        x-bind:src="liveQrSvgDataUri"
+                        alt="LAN access QR code"
+                        class="h-20 w-20"
+                      />
                       <svg
+                        x-show="!liveQrSvgDataUri"
                         id="lan-qr-svg"
                         viewBox="0 0 88 88"
                         class="h-20 w-20 text-slate-900"

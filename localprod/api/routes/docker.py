@@ -14,6 +14,7 @@ from localprod.config.caddy import render_caddyfile
 from localprod.config.paths import validate_slug
 from localprod.config.store import ProjectStore
 from localprod.docker.client import DockerError, DockerManager
+from localprod.docker.ssl_ca import detect_lan_ip
 from localprod.models import LocalProdModel, ProjectConfig, ServiceState
 
 router = APIRouter(prefix="/api/projects", tags=["docker"])
@@ -275,7 +276,10 @@ async def execute_service_action(
                 grace_period_s=payload.grace_period_s,
             )
         elif payload.action == "reload":
-            caddyfile_text = render_caddyfile(project)
+            caddyfile_text = render_caddyfile(
+                project,
+                lan_ip=detect_lan_ip() if project.lan_access else None,
+            )
             manager.reload_caddy(
                 cp_name,
                 runtime_dir=runtime_dir,

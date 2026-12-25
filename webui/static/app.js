@@ -319,6 +319,9 @@
         smokeTrustTabs: TRUST_TABS,
         smokeCopiedKey: "",
         smokeLanIp: "192.168.1.42",
+        liveQrSvg: "",
+        liveSslHelpers: null,
+        liveAttachLoopback: null,
         shutdownDrainSummary: JSON.parse(JSON.stringify(DEFAULT_SHUTDOWN_SUMMARY)),
 
         // View 3: Flow Recorder & .har Import transient UI state
@@ -432,6 +435,9 @@
               this.runBId = this.history[1] ? this.history[1].id : this.history[0].id;
             }
             this.syncSettingsFromProject();
+            if (!this.mockMode && this.activeProjectSlug) {
+              this.refreshSslState(this.activeProjectSlug);
+            }
             window.addEventListener("beforeunload", () => {
               this._stopMockLoadTicker();
               this._stopLogStream();
@@ -675,10 +681,24 @@
         },
 
         /**
+         * CSP-safe data URI for rendering backend-generated inline segno SVG QR codes.
+         * @returns {string}
+         */
+        get liveQrSvgDataUri() {
+          if (!this.liveQrSvg || !this.liveQrSvg.trim().startsWith("<svg")) {
+            return "";
+          }
+          return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(this.liveQrSvg);
+        },
+
+        /**
          * Air-gapped local DNS A record fallback hint (no external DNS required).
          * @returns {string}
          */
         get offlineDnsTip() {
+          if (!this.mockMode && this.liveSslHelpers && this.liveSslHelpers.offline_dns_tip) {
+            return this.liveSslHelpers.offline_dns_tip;
+          }
           const domain = this.activeProject ? this.activeProject.domain : "app.internal";
           return "A  " + domain + "  ->  " + this.smokeLanIp;
         },
@@ -741,7 +761,18 @@
                 "app.config.update(SESSION_COOKIE_SECURE=True, PREFERRED_URL_SCHEME=\"https\")",
             },
           };
-          return snippets[this.smokeTrustTab] || snippets.windows;
+          const selected = snippets[this.smokeTrustTab] || snippets.windows;
+          if (!this.mockMode && this.liveSslHelpers) {
+            const liveKey = this.smokeTrustTab === "django" ? "django_wagtail" : this.smokeTrustTab;
+            if (typeof this.liveSslHelpers[liveKey] === "string" && this.liveSslHelpers[liveKey]) {
+              return {
+                title: selected.title,
+                description: selected.description,
+                command: this.liveSslHelpers[liveKey],
+              };
+            }
+          }
+          return selected;
         },
 
         /**
@@ -811,6 +842,9 @@
           }
           if (tabId === "load") {
             this.$nextTick(() => this._mountLoadCharts());
+          }
+          if (tabId === "smoke" && !this.mockMode && this.activeProjectSlug) {
+            this.refreshSslState(this.activeProjectSlug);
           }
         },
 
@@ -949,6 +983,9 @@
             }
             const switched = this.activeProject;
             this.syncSettingsFromProject();
+            if (!this.mockMode && this.activeProjectSlug) {
+              this.refreshSslState(this.activeProjectSlug);
+            }
             this.showToast(
               (stopCurrent ? "Stopped previous stack and switched to " : "Switched to ") +
                 (switched ? switched.name : targetSlug),
@@ -1376,6 +1413,15 @@
             }
             if (this.activeProject) {
               this.activeProject.lan_access = res.lan_access;
+            }
+            if (typeof res.lan_ip === "string" && res.lan_ip) {
+              this.smokeLanIp = res.lan_ip;
+            }
+            if (typeof res.qr_svg === "string" && res.qr_svg) {
+              this.liveQrSvg = res.qr_svg;
+            }
+            if (typeof res.caddyfile === "string" && res.caddyfile) {
+              this.caddyfilePreview[this.activeProjectSlug] = res.caddyfile;
             }
             this.showToast(
               res.lan_access
@@ -1870,12 +1916,62 @@
         },
 
         /**
-         * Trigger an offline stub download for LocalProd's local CA root.crt file.
+         * Refresh live SSL OS trust helpers, Linux Attach loopback probe, and segno QR SVG.
+         * @param {string} slug
+         */
+        async refreshSslState(slug) {
+          if (this.mockMode || !slug || !window.LocalProdApi) {
+            return;
+          }
+          try {
+            const results = await Promise.all([
+              window.LocalProdApi.getSslHelpers(slug),
+              window.LocalProdApi.getLanQr(slug),
+            ]);
+            const helperRes = results[0];
+            const qrRes = results[1];
+            if (helperRes && helperRes.helpers) {
+              this.liveSslHelpers = helperRes.helpers;
+              this.liveAttachLoopback = helperRes.attach_loopback || null;
+              if (typeof helperRes.lan_ip === "string" && helperRes.lan_ip) {
+                this.smokeLanIp = helperRes.lan_ip;
+              }
+            }
+            if (qrRes) {
+              if (typeof qrRes.lan_ip === "string" && qrRes.lan_ip) {
+                this.smokeLanIp = qrRes.lan_ip;
+              }
+              if (typeof qrRes.qr_svg === "string" && qrRes.qr_svg) {
+                this.liveQrSvg = qrRes.qr_svg;
+              }
+            }
+          } catch (_err) {
+            // Keep offline defaults if SSL endpoints are unavailable.
+          }
+        },
+
+        /**
+         * Trigger local CA root.crt download (live Caddy PKI export or offline mock stub).
          */
         downloadMockRootCert() {
+          if (
+            !this.mockMode &&
+            this.activeProjectSlug &&
+            window.LocalProdApi &&
+            typeof window.LocalProdApi.getRootCaUrl === "function"
+          ) {
+            const anchor = document.createElement("a");
+            anchor.href = window.LocalProdApi.getRootCaUrl(this.activeProjectSlug);
+            anchor.download = "localprod-root.crt";
+            document.body.appendChild(anchor);
+            anchor.click();
+            document.body.removeChild(anchor);
+            this.showToast("Downloading localprod-root.crt from Caddy PKI...", "cyan");
+            return;
+          }
           const stub =
             "# LocalProd Offline Preview — Root CA Placeholder\n" +
-            "# In live Docker mode (Commit 14), this route extracts root.crt from\n" +
+            "# In live Docker mode, this route extracts root.crt from\n" +
             "# the shared global named volume: localprod_caddy_pki.\n" +
             "# Project domain: " + (this.activeProject ? this.activeProject.domain : "app.internal") + "\n";
           try {
@@ -1892,7 +1988,7 @@
             // Ignore download errors in restricted environments.
           }
           this.showToast(
-            "Prepared localprod-root.crt preview stub (live CA export wires in Commit 14).",
+            "Prepared localprod-root.crt preview stub (offline mock mode).",
             "cyan"
           );
         },

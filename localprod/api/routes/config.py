@@ -13,6 +13,7 @@ from localprod.config.compose import render_compose_yaml
 from localprod.config.paths import validate_slug
 from localprod.config.presets import HeadroomAssessment, compute_headroom
 from localprod.config.store import ProjectStore
+from localprod.docker.ssl_ca import detect_lan_ip
 from localprod.models import LocalProdModel
 
 router = APIRouter(prefix="/api", tags=["config"])
@@ -73,7 +74,12 @@ async def get_project_caddyfile(
     try:
         valid_slug = validate_slug(slug)
         project = store.get_project(valid_slug, mask_secrets=True)
-        rendered = render_caddyfile(project, lan_ip=lan_ip)
+        effective_lan_ip = (
+            lan_ip
+            if lan_ip is not None
+            else (detect_lan_ip() if project.lan_access else None)
+        )
+        rendered = render_caddyfile(project, lan_ip=effective_lan_ip)
         return CaddyfilePreviewResponse(
             slug=valid_slug,
             caddyfile=rendered,
