@@ -1054,57 +1054,680 @@
           </section>
 
           <!-- 2. Smoke & Security -->
-          <section x-show="activeTab === 'smoke'" x-cloak class="space-y-4">
+          <section x-show="activeTab === 'smoke'" x-cloak id="view-smoke" class="space-y-4">
+            <!-- Summary KPI Strip & Actions -->
+            <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <div class="lp-card rounded-xl p-3">
+                <div class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Passed</div>
+                <div id="smoke-kpi-pass" class="mt-1 font-mono text-xl font-semibold text-emerald-700 tabular-nums dark:text-[#10B981]" x-text="smokeSummary.pass"></div>
+              </div>
+              <div class="lp-card rounded-xl p-3">
+                <div class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Warnings</div>
+                <div id="smoke-kpi-warn" class="mt-1 font-mono text-xl font-semibold text-amber-700 tabular-nums dark:text-[#F59E0B]" x-text="smokeSummary.warn"></div>
+              </div>
+              <div class="lp-card rounded-xl p-3">
+                <div class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Failed</div>
+                <div id="smoke-kpi-fail" class="mt-1 font-mono text-xl font-semibold text-rose-700 tabular-nums dark:text-[#F43F5E]" x-text="smokeSummary.fail"></div>
+              </div>
+              <div class="lp-card rounded-xl p-3">
+                <div class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Pending</div>
+                <div id="smoke-kpi-pending" class="mt-1 font-mono text-xl font-semibold text-slate-600 tabular-nums dark:text-slate-300" x-text="smokeSummary.pending"></div>
+              </div>
+              <div class="lp-card col-span-2 rounded-xl p-3 sm:col-span-1">
+                <div class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Total Duration</div>
+                <div id="smoke-kpi-duration" class="mt-1 font-mono text-xl font-semibold text-cyan-700 tabular-nums dark:text-[#22D3EE]" x-text="smokeSummary.total_ms.toFixed(1) + ' ms'"></div>
+              </div>
+            </div>
+
+            <!-- Action Toolbar & Stage 1 Checklist -->
             <div class="lp-card rounded-xl p-4">
-              <div class="mb-3 flex items-center justify-between">
-                <h2 class="text-sm font-semibold">Stage 1 Smoke &amp; Security Audit</h2>
-                <div class="flex items-center gap-2 font-mono text-xs tabular-nums">
-                  <span class="text-[#10B981]" x-text="smokeSummary.pass + ' pass'"></span>
-                  <span class="text-[#F59E0B]" x-text="smokeSummary.warn + ' warn'"></span>
-                  <span class="text-[#F43F5E]" x-text="smokeSummary.fail + ' fail'"></span>
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-[#1E293B]">
+                <div>
+                  <h2 class="text-sm font-semibold">Stage 1 Smoke &amp; Security Audit</h2>
+                  <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Checks TLS redirects, health probes, static/media paths, Mailpit SMTP, security headers, and shutdown draining.
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    id="btn-smoke-run-check"
+                    class="inline-flex h-8 items-center gap-1 rounded-md border border-[#10B981]/50 bg-[#10B981]/10 px-2.5 text-[11px] font-semibold text-emerald-800 transition hover:bg-[#10B981]/20 dark:text-[#10B981]"
+                    x-on:click="runSmokeTest()"
+                  >
+                    <span>Run Smoke Test</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-run-security-audit"
+                    class="inline-flex h-8 items-center gap-1 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2.5 text-[11px] font-semibold text-amber-800 transition hover:bg-[#F59E0B]/20 dark:text-[#F59E0B]"
+                    x-on:click="runSecurityAudit()"
+                  >
+                    <span x-text="smokeAuditRunning ? 'Auditing...' : 'Run Security Audit'"></span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-open-os-trust"
+                    class="inline-flex h-8 items-center gap-1 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2.5 text-[11px] font-semibold text-cyan-800 transition hover:bg-cyan-500/20 dark:border-[#22D3EE]/50 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                    x-on:click="openOsTrustHelpers()"
+                  >
+                    <span>OS Trust &amp; Hosts Helpers</span>
+                  </button>
                 </div>
               </div>
-              <div class="space-y-2">
-                <template x-for="chk in smokeChecks" x-bind:key="chk.id">
-                  <div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-[#1E293B]">
-                    <div class="min-w-0">
-                      <div class="font-medium" x-text="chk.title"></div>
-                      <div class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400" x-text="chk.detail"></div>
+
+              <!-- Category Filter Pills -->
+              <div class="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter smoke checks by category">
+                <template x-for="cat in smokeCategories" x-bind:key="cat">
+                  <button
+                    type="button"
+                    x-bind:data-smoke-filter="cat"
+                    class="rounded-full border px-2.5 py-1 text-[11px] font-medium transition"
+                    x-bind:class="smokeCategoryFilter === cat
+                      ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-800 dark:border-[#22D3EE]/60 dark:bg-[#22D3EE]/15 dark:text-[#22D3EE]'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300'"
+                    x-on:click="smokeCategoryFilter = cat"
+                    x-text="cat === 'all' ? 'All (' + smokeChecks.length + ')' : cat"
+                  ></button>
+                </template>
+              </div>
+
+              <!-- Checklist Rows -->
+              <div class="mt-3 space-y-2" id="smoke-checklist">
+                <template x-for="chk in filteredSmokeChecks" x-bind:key="chk.id">
+                  <div
+                    class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2.5 text-xs dark:border-[#1E293B]"
+                    x-bind:data-smoke-row="chk.id"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300" x-text="smokeCategoryLabel(chk.category)"></span>
+                        <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="chk.title"></span>
+                      </div>
+                      <p class="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400" x-text="chk.detail"></p>
                     </div>
-                    <span
-                      class="shrink-0 rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tabular-nums"
-                      x-bind:class="{
-                        'bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]': chk.status === 'pass',
-                        'bg-[#F59E0B]/15 text-amber-700 dark:text-[#F59E0B]': chk.status === 'warn',
-                        'bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]': chk.status === 'fail',
-                        'bg-slate-200 text-slate-600 dark:bg-[#1E293B] dark:text-slate-300': chk.status === 'pending'
-                      }"
-                      x-text="chk.status"
-                    ></span>
+                    <div class="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+                      <span class="text-slate-500 dark:text-slate-400" x-text="Number(chk.duration_ms || 0).toFixed(1) + ' ms'"></span>
+                      <span
+                        class="rounded px-2 py-0.5 text-[10px] font-semibold uppercase"
+                        x-bind:class="{
+                          'bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]': chk.status === 'pass',
+                          'bg-[#F59E0B]/15 text-amber-700 dark:text-[#F59E0B]': chk.status === 'warn',
+                          'bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]': chk.status === 'fail',
+                          'bg-slate-200 text-slate-600 dark:bg-[#1E293B] dark:text-slate-300': chk.status === 'pending'
+                        }"
+                        x-text="chk.status === 'pass' ? 'PASS' : chk.status === 'warn' ? 'WARN' : chk.status === 'fail' ? 'FAIL' : 'PENDING'"
+                      ></span>
+                    </div>
                   </div>
                 </template>
+                <div
+                  x-show="filteredSmokeChecks.length === 0"
+                  class="rounded-lg border border-dashed border-slate-300 px-4 py-5 text-center text-xs text-slate-500 dark:border-[#1E293B] dark:text-slate-400"
+                >
+                  No checks recorded yet in this category. Click <span class="font-semibold">Run Security Audit</span> to execute the Shutdown Probe.
+                </div>
+              </div>
+            </div>
+
+            <!-- Shutdown Drain Summary Card (SIGTERM vs SIGKILL) -->
+            <div class="lp-card rounded-xl p-4" id="shutdown-drain-card">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-[#1E293B]">
+                <div>
+                  <h2 class="text-sm font-semibold">Shutdown Drain Summary</h2>
+                  <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Compares graceful <span class="font-mono">SIGTERM</span> (<span class="font-mono tabular-nums" x-text="'stop_grace_period: ' + shutdownDrainSummary.grace_period_s + 's'"></span>) against abrupt <span class="font-mono">SIGKILL</span> under light traffic.
+                  </p>
+                </div>
+                <span class="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-800 dark:text-[#22D3EE]">
+                  Drain Probe
+                </span>
+              </div>
+              <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div class="rounded-lg border border-[#10B981]/40 bg-[#10B981]/5 p-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono text-xs font-semibold text-emerald-800 dark:text-[#10B981]">SIGTERM (Graceful)</span>
+                    <span class="rounded bg-[#10B981]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 tabular-nums dark:text-[#10B981]" x-text="'exit ' + shutdownDrainSummary.sigterm.exit_code"></span>
+                  </div>
+                  <div class="mt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
+                    <div>
+                      <div class="text-[10px] text-slate-500 dark:text-slate-400">Completed</div>
+                      <div class="font-semibold text-emerald-700 dark:text-[#10B981]" x-text="shutdownDrainSummary.sigterm.completed_inflight"></div>
+                    </div>
+                    <div>
+                      <div class="text-[10px] text-slate-500 dark:text-slate-400">Dropped</div>
+                      <div class="font-semibold" x-text="shutdownDrainSummary.sigterm.dropped_requests"></div>
+                    </div>
+                    <div>
+                      <div class="text-[10px] text-slate-500 dark:text-slate-400">Drain Time</div>
+                      <div class="font-semibold" x-text="shutdownDrainSummary.sigterm.drain_ms + ' ms'"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="rounded-lg border border-[#F43F5E]/40 bg-[#F43F5E]/5 p-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono text-xs font-semibold text-rose-800 dark:text-[#F43F5E]">SIGKILL (Abrupt)</span>
+                    <span class="rounded bg-[#F43F5E]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-700 tabular-nums dark:text-[#F43F5E]" x-text="'exit ' + shutdownDrainSummary.sigkill.exit_code"></span>
+                  </div>
+                  <div class="mt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
+                    <div>
+                      <div class="text-[10px] text-slate-500 dark:text-slate-400">Completed</div>
+                      <div class="font-semibold" x-text="shutdownDrainSummary.sigkill.completed_inflight"></div>
+                    </div>
+                    <div>
+                      <div class="text-[10px] text-slate-500 dark:text-slate-400">Dropped</div>
+                      <div class="font-semibold text-rose-700 dark:text-[#F43F5E]" x-text="shutdownDrainSummary.sigkill.dropped_requests"></div>
+                    </div>
+                    <div>
+                      <div class="text-[10px] text-slate-500 dark:text-slate-400">Terminated</div>
+                      <div class="font-semibold" x-text="shutdownDrainSummary.sigkill.drain_ms + ' ms'"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Two-Column Row: OS Trust & Hosts Helpers + Mobile / LAN QR Card -->
+            <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
+              <!-- Expandable/Tabbed 1-Click OS Trust & Hosts Helpers -->
+              <div class="lp-card min-w-0 rounded-xl p-4 xl:col-span-8" id="os-trust-helpers-card">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 class="text-sm font-semibold">1-Click OS Trust &amp; Hosts Helpers</h2>
+                    <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Copy-paste offline commands to trust <span class="font-mono">localprod_caddy_pki</span> (<span class="font-mono">root.crt</span>) and configure framework proxy headers.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    id="btn-toggle-trust-drawer"
+                    class="rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:text-slate-200"
+                    x-on:click="smokeTrustOpen = !smokeTrustOpen"
+                    x-text="smokeTrustOpen ? 'Collapse' : 'Expand'"
+                  ></button>
+                </div>
+
+                <div x-show="smokeTrustOpen" class="mt-3 space-y-3">
+                  <div class="flex flex-wrap gap-1.5" role="tablist" aria-label="OS Trust and Framework Snippet Tabs">
+                    <template x-for="tab in smokeTrustTabs" x-bind:key="tab.id">
+                      <button
+                        type="button"
+                        role="tab"
+                        x-bind:id="'btn-trust-tab-' + tab.id"
+                        x-bind:data-trust-tab="tab.id"
+                        x-bind:aria-selected="(smokeTrustTab === tab.id).toString()"
+                        class="rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition"
+                        x-bind:class="smokeTrustTab === tab.id
+                          ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-800 dark:border-[#22D3EE]/60 dark:bg-[#22D3EE]/15 dark:text-[#22D3EE]'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300'"
+                        x-on:click="setTrustTab(tab.id)"
+                        x-text="tab.label"
+                      ></button>
+                    </template>
+                  </div>
+
+                  <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-[#1E293B] dark:bg-[#0B0F17]">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="text-xs font-semibold text-slate-900 dark:text-slate-100" x-text="activeTrustSnippet.title"></div>
+                        <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400" x-text="activeTrustSnippet.description"></p>
+                      </div>
+                      <button
+                        type="button"
+                        id="btn-copy-trust-snippet"
+                        class="shrink-0 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:text-[#22D3EE]"
+                        x-on:click="copyTrustSnippet(activeTrustSnippet.command, smokeTrustTab)"
+                        x-text="smokeCopiedKey === smokeTrustTab ? 'Copied' : 'Copy'"
+                      ></button>
+                    </div>
+                    <pre class="mt-2.5 overflow-x-auto rounded-md border border-slate-200 bg-white p-2.5 font-mono text-[11px] leading-relaxed text-slate-800 dark:border-[#1E293B] dark:bg-[#121826] dark:text-cyan-100"><code id="trust-snippet-code" x-text="activeTrustSnippet.command"></code></pre>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Mobile / LAN QR Card (Inline Offline SVG Placeholder) -->
+              <div class="lp-card flex min-w-0 flex-col justify-between rounded-xl p-4 xl:col-span-4" id="mobile-lan-qr-card">
+                <div>
+                  <div class="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 class="text-sm font-semibold">Mobile / LAN QR Access</h2>
+                      <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        Safe loopback default with opt-in phone testing.
+                      </p>
+                    </div>
+                    <span
+                      class="shrink-0 rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                      x-bind:class="lanAccessEnabled
+                        ? 'bg-[#F59E0B]/15 text-amber-800 dark:text-[#F59E0B]'
+                        : 'bg-[#10B981]/15 text-emerald-800 dark:text-[#10B981]'"
+                      x-text="lanAccessEnabled ? '0.0.0.0 LAN' : '127.0.0.1 SAFE'"
+                    ></span>
+                  </div>
+
+                  <div class="mt-3 flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-[#1E293B] dark:bg-[#0B0F17]">
+                    <!-- Strictly inline offline SVG QR placeholder (Commit 14 swaps in live segno SVG) -->
+                    <div class="shrink-0 rounded-md border border-slate-300 bg-white p-1.5 dark:border-[#1E293B]" aria-label="Offline QR code placeholder">
+                      <svg
+                        id="lan-qr-svg"
+                        viewBox="0 0 88 88"
+                        class="h-20 w-20 text-slate-900"
+                        role="img"
+                        aria-label="LAN access QR preview"
+                        fill="currentColor"
+                      >
+                        <rect x="4" y="4" width="24" height="24" rx="2" fill="none" stroke="currentColor" stroke-width="4" />
+                        <rect x="10" y="10" width="12" height="12" />
+                        <rect x="60" y="4" width="24" height="24" rx="2" fill="none" stroke="currentColor" stroke-width="4" />
+                        <rect x="66" y="10" width="12" height="12" />
+                        <rect x="4" y="60" width="24" height="24" rx="2" fill="none" stroke="currentColor" stroke-width="4" />
+                        <rect x="10" y="66" width="12" height="12" />
+                        <rect x="36" y="8" width="6" height="6" />
+                        <rect x="46" y="8" width="6" height="6" />
+                        <rect x="36" y="18" width="6" height="6" />
+                        <rect x="46" y="24" width="6" height="6" />
+                        <rect x="8" y="36" width="6" height="6" />
+                        <rect x="20" y="36" width="6" height="6" />
+                        <rect x="34" y="36" width="8" height="8" />
+                        <rect x="46" y="36" width="6" height="6" />
+                        <rect x="58" y="36" width="6" height="6" />
+                        <rect x="72" y="36" width="10" height="6" />
+                        <rect x="12" y="48" width="8" height="6" />
+                        <rect x="28" y="48" width="6" height="6" />
+                        <rect x="42" y="48" width="10" height="6" />
+                        <rect x="60" y="48" width="6" height="6" />
+                        <rect x="74" y="48" width="6" height="6" />
+                        <rect x="36" y="60" width="6" height="6" />
+                        <rect x="50" y="60" width="8" height="6" />
+                        <rect x="64" y="62" width="6" height="6" />
+                        <rect x="76" y="60" width="6" height="12" />
+                        <rect x="36" y="72" width="10" height="6" />
+                        <rect x="54" y="74" width="8" height="8" />
+                        <rect x="70" y="76" width="12" height="6" />
+                      </svg>
+                    </div>
+                    <div class="min-w-0 flex-1 space-y-1 text-[11px]">
+                      <div class="font-semibold text-slate-900 dark:text-slate-100" x-text="lanAccessEnabled ? 'LAN Exposure Enabled' : 'Loopback Safe Default'"></div>
+                      <div class="truncate font-mono text-[10px] text-cyan-700 tabular-nums dark:text-[#22D3EE]" x-text="lanAccessEnabled ? lanSslipUrl : '127.0.0.1:80 / :443'"></div>
+                      <div class="text-[10px] text-slate-500 dark:text-slate-400">
+                        Offline SVG placeholder — live <span class="font-mono">segno</span> QR swaps in when backend SSL lands.
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-[11px] dark:border-[#1E293B] dark:bg-[#0B0F17]">
+                    <div class="font-semibold text-slate-700 dark:text-slate-200">Offline / Air-Gapped DNS Fallback</div>
+                    <p class="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                      No external DNS or <span class="font-mono">sslip.io</span> required on isolated LANs — add a local router/Pi-hole <span class="font-mono font-semibold">A</span> record:
+                    </p>
+                    <code class="mt-1 block truncate rounded bg-white px-2 py-1 font-mono text-[10px] text-cyan-800 dark:bg-[#121826] dark:text-[#22D3EE]" x-text="offlineDnsTip"></code>
+                  </div>
+                </div>
+
+                <div class="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    id="btn-smoke-toggle-lan"
+                    class="h-8 flex-1 rounded-md border px-2.5 text-[11px] font-semibold whitespace-nowrap transition"
+                    x-bind:class="lanAccessEnabled
+                      ? 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-amber-800 dark:text-[#F59E0B]'
+                      : 'border-slate-300 bg-white text-slate-700 hover:border-[#F59E0B]/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200'"
+                    x-on:click="toggleSmokeLanAccess()"
+                    x-text="lanAccessEnabled ? 'Disable LAN' : 'Enable LAN'"
+                  ></button>
+                  <button
+                    type="button"
+                    id="btn-download-root-crt"
+                    class="h-8 flex-1 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2.5 text-[11px] font-semibold whitespace-nowrap text-cyan-800 hover:bg-cyan-500/20 dark:border-[#22D3EE]/50 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                    x-on:click="downloadMockRootCert()"
+                  >
+                    Download root.crt
+                  </button>
+                </div>
               </div>
             </div>
           </section>
 
           <!-- 3. Flow Recorder -->
-          <section x-show="activeTab === 'recorder'" x-cloak class="space-y-4">
+          <section x-show="activeTab === 'recorder'" x-cloak id="view-recorder" class="space-y-4">
+            <!-- Recorder Control Bar -->
             <div class="lp-card rounded-xl p-4">
-              <div class="mb-3 flex items-center justify-between">
-                <h2 class="text-sm font-semibold">Recorded &amp; Imported User Flows</h2>
-                <span class="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400" x-text="flows.length + ' scrubbed flows'"></span>
+              <div class="flex flex-wrap items-center justify-between gap-2.5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    id="btn-recorder-toggle"
+                    class="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-[11px] font-semibold whitespace-nowrap transition"
+                    x-bind:class="isRecording
+                      ? 'border-[#F43F5E] bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]'
+                      : 'border-slate-300 bg-white text-slate-800 hover:border-[#F43F5E]/70 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100'"
+                    x-on:click="toggleRecording()"
+                  >
+                    <span
+                      class="h-2 w-2 rounded-full bg-[#F43F5E]"
+                      x-bind:class="isRecording ? 'lp-pulse-dot' : 'opacity-75'"
+                    ></span>
+                    <span x-text="isRecording ? 'Stop Recording' : 'Start Recording'"></span>
+                  </button>
+
+                  <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                    <span class="sr-only">Select active flow</span>
+                    <select
+                      id="select-active-flow"
+                      class="h-8 max-w-[260px] rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-[11px] text-slate-900 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100"
+                      x-bind:value="activeFlow ? activeFlow.id : ''"
+                      x-on:change="selectFlow($event.target.value)"
+                    >
+                      <template x-for="flow in flows" x-bind:key="flow.id">
+                        <option x-bind:value="flow.id" x-text="flow.name + ' (' + flow.steps.length + ')'"></option>
+                      </template>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    id="btn-review-redactions"
+                    class="h-8 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2.5 text-[11px] font-semibold whitespace-nowrap text-amber-800 hover:bg-[#F59E0B]/20 dark:text-[#F59E0B]"
+                    x-on:click="openRedactionReview()"
+                  >
+                    Review Redactions
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-save-flow"
+                    class="h-8 rounded-md border border-cyan-500/60 bg-cyan-500/15 px-2.5 text-[11px] font-semibold whitespace-nowrap text-cyan-800 hover:bg-cyan-500/25 dark:border-[#22D3EE]/60 dark:bg-[#22D3EE]/15 dark:text-[#22D3EE]"
+                    x-on:click="saveActiveFlow()"
+                  >
+                    Save Flow
+                  </button>
+                </div>
               </div>
-              <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <template x-for="flow in flows" x-bind:key="flow.id">
-                  <div class="rounded-lg border border-slate-200 p-3 dark:border-[#1E293B]">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-xs font-semibold" x-text="flow.name"></span>
-                      <span class="rounded bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] uppercase text-cyan-700 dark:text-[#22D3EE]" x-text="flow.source"></span>
-                    </div>
-                    <div class="mt-2 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400" x-text="flow.steps.length + ' HTTP steps · pre-disk secret scrubbing verified'"></div>
+              <div class="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span
+                  x-show="isRecording"
+                  class="inline-flex items-center gap-1 rounded border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700 dark:text-[#F43F5E]"
+                >
+                  ASGI Sidecar Active — Pre-disk scrubbing ON
+                </span>
+                <span>
+                  Authorization, Cookie, Set-Cookie, passwords, and <span class="font-mono">.env.secrets</span> matches are redacted <strong class="text-slate-700 dark:text-slate-200">in memory before disk write</strong>.
+                </span>
+              </div>
+            </div>
+
+            <!-- Two-Column Row: .har Dropzone + Synthetic Upload Generators -->
+            <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <!-- .har Drag-and-Drop Dropzone -->
+              <div
+                id="har-dropzone"
+                class="lp-card flex flex-col justify-between rounded-xl border-2 border-dashed p-4 transition lg:col-span-7"
+                x-bind:class="harDragOver
+                  ? 'border-[#22D3EE] bg-[#22D3EE]/10'
+                  : 'border-slate-300 dark:border-[#1E293B]'"
+                x-on:dragover.prevent="harDragOver = true"
+                x-on:dragleave.prevent="harDragOver = false"
+                x-on:drop.prevent="handleHarDrop($event)"
+              >
+                <div>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="text-sm font-semibold">Import Browser <span class="font-mono">.har</span> Capture</h2>
+                    <span class="rounded bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-cyan-700 dark:text-[#22D3EE]">
+                      In-Memory Scrub
+                    </span>
                   </div>
-                </template>
+                  <p class="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    Drop a Chrome/Firefox <span class="font-mono">.har</span> file here to filter static noise, template CSRF tokens as <span class="font-mono">{{csrf_token}}</span>, and review all redactions before saving.
+                  </p>
+                  <p x-show="harImportError" class="mt-1.5 text-[11px] font-medium text-rose-700 dark:text-[#F43F5E]" x-text="harImportError"></p>
+                </div>
+
+                <div class="mt-3 flex flex-wrap items-center gap-2">
+                  <label class="inline-flex h-8 cursor-pointer items-center rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200">
+                    <span>Choose .har / .json</span>
+                    <input
+                      id="input-har-file"
+                      type="file"
+                      accept=".har,.json"
+                      class="sr-only"
+                      x-on:change="handleHarFileInput($event)"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    id="btn-load-sample-har"
+                    class="h-8 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2.5 text-[11px] font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:border-[#22D3EE]/50 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                    x-on:click="loadSampleHar()"
+                  >
+                    Load Sample .har
+                  </button>
+                </div>
               </div>
+
+              <!-- Synthetic Upload Generators Panel -->
+              <div class="lp-card rounded-xl p-4 lg:col-span-5" id="synthetic-uploads-panel">
+                <h2 class="text-sm font-semibold">Synthetic Upload Generators</h2>
+                <p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  1-click payloads for multipart tests — <span class="font-mono">50MB</span> oversized checks Caddy <span class="font-mono">413</span> ceiling (<span class="font-mono">request_body { max_size ... }</span>).
+                </p>
+                <div class="mt-3 flex flex-col gap-1.5">
+                  <template x-for="fx in uploadFixtures" x-bind:key="fx.id">
+                    <button
+                      type="button"
+                      x-bind:data-upload-generator="fx.id"
+                      class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition"
+                      x-bind:class="fx.label.includes('50MB')
+                        ? 'border-[#F59E0B]/40 bg-[#F59E0B]/5 hover:border-[#F59E0B]/70'
+                        : 'border-slate-200 bg-slate-50 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17]'"
+                      x-on:click="attachSyntheticUpload(fx.id)"
+                    >
+                      <div class="min-w-0">
+                        <div class="font-semibold text-slate-900 dark:text-slate-100" x-text="fx.label"></div>
+                        <div class="truncate text-[10px] text-slate-500 dark:text-slate-400" x-text="fx.note"></div>
+                      </div>
+                      <span class="shrink-0 rounded bg-black/5 px-1.5 py-0.5 font-mono text-[10px] tabular-nums dark:bg-white/10" x-text="fx.size"></span>
+                    </button>
+                  </template>
+                </div>
+              </div>
+            </div>
+
+            <!-- Visual Step Builder & Assertion Editor -->
+            <div class="lp-card rounded-xl p-4" id="step-builder-card">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-[#1E293B]">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-sm font-semibold">Visual Step Builder &amp; Assertions</h2>
+                  <span
+                    x-show="activeFlow"
+                    class="rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] uppercase text-cyan-800 dark:text-[#22D3EE]"
+                    x-text="activeFlow ? activeFlow.source : ''"
+                  ></span>
+                </div>
+                <span class="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400" x-text="activeFlowSteps.length + ' step(s)'"></span>
+              </div>
+
+              <!-- Flow Steps Table -->
+              <div class="mt-3 overflow-x-auto rounded-lg border border-slate-200 dark:border-[#1E293B]">
+                <table class="w-full min-w-[680px] border-collapse text-left text-xs">
+                  <thead class="border-b border-slate-200 bg-slate-50 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-400">
+                    <tr>
+                      <th class="px-2.5 py-2">#</th>
+                      <th class="px-2.5 py-2">Method</th>
+                      <th class="px-2.5 py-2">Path &amp; Markers</th>
+                      <th class="px-2.5 py-2">Status</th>
+                      <th class="px-2.5 py-2">Assertion</th>
+                      <th class="px-2.5 py-2">Wait</th>
+                      <th class="px-2.5 py-2 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-200 dark:divide-[#1E293B]">
+                    <template x-for="(step, idx) in activeFlowSteps" x-bind:key="step.id">
+                      <tr class="transition hover:bg-slate-50/70 dark:hover:bg-[#172033]/40" x-bind:data-flow-step="step.id">
+                        <td class="px-2.5 py-2 font-mono text-[11px] text-slate-500 tabular-nums" x-text="idx + 1"></td>
+                        <td class="px-2.5 py-2">
+                          <span
+                            class="inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                            x-bind:class="{
+                              'bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]': step.method === 'GET',
+                              'bg-[#22D3EE]/15 text-cyan-700 dark:text-[#22D3EE]': step.method === 'POST',
+                              'bg-[#F59E0B]/15 text-amber-700 dark:text-[#F59E0B]': step.method === 'PUT' || step.method === 'PATCH',
+                              'bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]': step.method === 'DELETE'
+                            }"
+                            x-text="step.method"
+                          ></span>
+                        </td>
+                        <td class="px-2.5 py-2">
+                          <div class="font-mono text-[11px] font-medium text-slate-900 dark:text-slate-100" x-text="step.path"></div>
+                          <div class="mt-0.5 flex flex-wrap gap-1">
+                            <span
+                              x-show="step.csrf_templated"
+                              class="rounded border border-cyan-500/40 bg-cyan-500/10 px-1 py-0.5 font-mono text-[9px] text-cyan-800 dark:text-[#22D3EE]"
+                            >{{csrf_token}}</span>
+                            <span
+                              x-show="step.upload_fixture"
+                              class="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-1 py-0.5 font-mono text-[9px] text-amber-800 dark:text-[#F59E0B]"
+                              x-text="step.upload_fixture"
+                            ></span>
+                          </div>
+                        </td>
+                        <td class="px-2.5 py-2 font-mono text-[11px] tabular-nums" x-text="step.status_expected"></td>
+                        <td class="max-w-[160px] truncate px-2.5 py-2 font-mono text-[11px] text-slate-600 dark:text-slate-300" x-text="step.body_contains || '—'"></td>
+                        <td class="px-2.5 py-2 font-mono text-[11px] text-slate-500 tabular-nums" x-text="step.wait_after_ms + ' ms'"></td>
+                        <td class="px-2.5 py-2 text-right">
+                          <div class="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              class="h-6 rounded border border-slate-300 px-1.5 font-mono text-[10px] hover:border-cyan-500 dark:border-[#1E293B]"
+                              title="Move step up"
+                              x-on:click="moveFlowStep(step.id, -1)"
+                            >↑</button>
+                            <button
+                              type="button"
+                              class="h-6 rounded border border-slate-300 px-1.5 font-mono text-[10px] hover:border-cyan-500 dark:border-[#1E293B]"
+                              title="Move step down"
+                              x-on:click="moveFlowStep(step.id, 1)"
+                            >↓</button>
+                            <button
+                              type="button"
+                              class="h-6 rounded border border-cyan-500/40 px-1.5 text-[10px] font-medium text-cyan-800 hover:bg-cyan-500/10 dark:text-[#22D3EE]"
+                              x-on:click="editFlowStep(step)"
+                            >Edit</button>
+                            <button
+                              type="button"
+                              class="h-6 rounded border border-slate-300 px-1.5 text-[10px] text-slate-600 hover:border-[#F43F5E]/60 hover:text-[#F43F5E] dark:border-[#1E293B] dark:text-slate-400"
+                              x-on:click="deleteFlowStep(step.id)"
+                            >Del</button>
+                          </div>
+                        </td>
+                      </tr>
+                    </template>
+                    <tr x-show="activeFlowSteps.length === 0">
+                      <td colspan="7" class="px-3 py-5 text-center text-[11px] text-slate-500 dark:text-slate-400">
+                        No steps in this flow yet. Record traffic, drop a <span class="font-mono">.har</span> file, or add a step below.
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Add / Edit Step Form -->
+              <form class="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-[#1E293B] dark:bg-[#0B0F17]" x-on:submit.prevent="addOrUpdateStep()">
+                <div class="grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-end">
+                  <div class="sm:col-span-2">
+                    <label for="input-step-method" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Method</label>
+                    <select
+                      id="input-step-method"
+                      class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-100"
+                      x-model="stepForm.method"
+                    >
+                      <option value="GET">GET</option>
+                      <option value="POST">POST</option>
+                      <option value="PUT">PUT</option>
+                      <option value="PATCH">PATCH</option>
+                      <option value="DELETE">DELETE</option>
+                    </select>
+                  </div>
+                  <div class="sm:col-span-4">
+                    <label for="input-step-path" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Path</label>
+                    <input
+                      id="input-step-path"
+                      type="text"
+                      class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-100"
+                      x-model="stepForm.path"
+                      placeholder="/checkout/"
+                    />
+                  </div>
+                  <div class="sm:col-span-2">
+                    <label for="input-step-status" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Status</label>
+                    <input
+                      id="input-step-status"
+                      type="number"
+                      min="100"
+                      max="599"
+                      class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-xs tabular-nums dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-100"
+                      x-model.number="stepForm.status_expected"
+                    />
+                  </div>
+                  <div class="sm:col-span-2">
+                    <label for="input-step-wait" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Wait (ms)</label>
+                    <input
+                      id="input-step-wait"
+                      type="number"
+                      min="0"
+                      step="50"
+                      class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-xs tabular-nums dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-100"
+                      x-model.number="stepForm.wait_after_ms"
+                    />
+                  </div>
+                  <div class="sm:col-span-2">
+                    <label for="input-step-upload" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Upload</label>
+                    <select
+                      id="input-step-upload"
+                      class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-1.5 font-mono text-[11px] dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-100"
+                      x-model="stepForm.upload_fixture"
+                    >
+                      <option value="">None</option>
+                      <template x-for="fx in uploadFixtures" x-bind:key="fx.id">
+                        <option x-bind:value="fx.id" x-text="fx.label"></option>
+                      </template>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-end">
+                  <div class="sm:col-span-6">
+                    <label for="input-step-assert" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Body Contains Assertion</label>
+                    <input
+                      id="input-step-assert"
+                      type="text"
+                      class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-100"
+                      x-model="stepForm.body_contains"
+                      placeholder="Order confirmed"
+                    />
+                  </div>
+                  <div class="flex h-8 items-center sm:col-span-3">
+                    <label class="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300">
+                      <input type="checkbox" class="h-3.5 w-3.5 accent-[#22D3EE]" x-model="stepForm.csrf_templated" />
+                      <span class="font-mono text-[10px]">{{csrf_token}}</span>
+                    </label>
+                  </div>
+                  <div class="flex gap-1.5 sm:col-span-3">
+                    <button
+                      type="submit"
+                      id="btn-add-step"
+                      class="h-8 flex-1 rounded-md border border-cyan-500/60 bg-cyan-500/15 px-2.5 text-[11px] font-semibold whitespace-nowrap text-cyan-800 hover:bg-cyan-500/25 dark:border-[#22D3EE]/60 dark:bg-[#22D3EE]/15 dark:text-[#22D3EE]"
+                      x-text="editingStepId ? 'Update Step' : 'Add Step'"
+                    ></button>
+                    <button
+                      type="button"
+                      x-show="editingStepId"
+                      class="h-8 rounded-md border border-slate-300 px-2 text-[11px] dark:border-[#1E293B]"
+                      x-on:click="resetStepForm()"
+                    >Cancel</button>
+                  </div>
+                </div>
+                <p x-show="stepFormError" id="step-form-error" class="mt-1.5 text-[11px] font-medium text-rose-700 dark:text-[#F43F5E]" x-text="stepFormError"></p>
+              </form>
             </div>
           </section>
 
@@ -1939,22 +2562,53 @@
           </section>
 
           <!-- 8. Demo Apps -->
-          <section x-show="activeTab === 'demos'" x-cloak class="space-y-4">
-            <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-              <template x-for="demo in demoApps" x-bind:key="demo.id">
-                <div class="lp-card flex flex-col justify-between rounded-xl p-4">
-                  <div>
-                    <div class="flex items-center justify-between gap-2">
-                      <h3 class="text-sm font-semibold" x-text="demo.name"></h3>
-                      <span class="rounded bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] text-cyan-700 dark:text-[#22D3EE]" x-text="demo.language"></span>
-                    </div>
-                    <p class="mt-1.5 text-xs text-slate-500 dark:text-slate-400" x-text="demo.description"></p>
-                  </div>
-                  <div class="mt-3 flex items-center justify-between border-t border-slate-200 pt-2.5 font-mono text-[11px] text-slate-500 tabular-nums dark:border-[#1E293B] dark:text-slate-400">
-                    <span x-text="demo.domain"></span>
-                    <span x-text="':' + demo.port"></span>
-                  </div>
+          <section x-show="activeTab === 'demos'" x-cloak id="view-demos" class="space-y-4">
+            <div class="lp-card rounded-xl p-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 class="text-sm font-semibold">Demo Apps — Multi-Framework Parity Targets</h2>
+                  <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    One-click sample apps across Python, Node.js, and Go to validate HTTPS, uploads, graceful SIGTERM draining, and load breakpoints.
+                  </p>
                 </div>
+                <span class="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-800 tabular-nums dark:text-[#22D3EE]" x-text="demoApps.length + ' templates'"></span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" id="demo-apps-grid">
+              <template x-for="demo in demoApps" x-bind:key="demo.id">
+                <article
+                  class="lp-card flex flex-col justify-between rounded-xl p-4 transition hover:border-cyan-500/50"
+                  x-bind:data-demo-card="demo.id"
+                >
+                  <div>
+                    <div class="flex items-start justify-between gap-2">
+                      <h3 class="text-sm font-semibold text-slate-900 dark:text-slate-100" x-text="demo.name"></h3>
+                      <span class="shrink-0 rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-800 dark:text-[#22D3EE]" x-text="demo.language"></span>
+                    </div>
+                    <div class="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+                      <span class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 dark:bg-[#0B0F17] dark:text-slate-300" x-text="demo.framework"></span>
+                      <span x-text="demo.domain"></span>
+                      <span x-text="':' + demo.port"></span>
+                    </div>
+                    <p class="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300" x-text="demo.description"></p>
+                    <div class="mt-2.5 flex flex-wrap gap-1.5">
+                      <template x-for="feat in demo.features" x-bind:key="feat">
+                        <span class="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300" x-text="feat"></span>
+                      </template>
+                    </div>
+                  </div>
+                  <div class="mt-3.5 flex items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-[#1E293B]">
+                    <span class="font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400" x-text="demo.domain + ':' + demo.port"></span>
+                    <button
+                      type="button"
+                      x-bind:data-launch-demo="demo.id"
+                      class="h-7 shrink-0 rounded-md border border-cyan-500/60 bg-cyan-500/15 px-3 text-[11px] font-semibold whitespace-nowrap text-cyan-800 transition hover:bg-cyan-500/25 dark:border-[#22D3EE]/60 dark:bg-[#22D3EE]/15 dark:text-[#22D3EE]"
+                      x-on:click="launchDemo(demo)"
+                      x-text="launchingDemoId === demo.id ? 'Launching...' : 'Launch Demo'"
+                    ></button>
+                  </div>
+                </article>
               </template>
             </div>
           </section>
@@ -2302,6 +2956,92 @@
             x-on:click="confirmProjectSwitch()"
           >
             Stop <span x-text="switchPrompt ? switchPrompt.currentName : ''"></span> &amp; Switch
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Interactive Secret-Scrubbing Review -->
+    <div
+      x-cloak
+      x-show="redactionModalOpen"
+      id="modal-redaction-review"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="redaction-modal-title"
+      x-on:click.self="closeRedactionModal()"
+    >
+      <div class="lp-card flex w-full max-w-2xl flex-col rounded-xl p-5 shadow-2xl">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 id="redaction-modal-title" class="text-base font-semibold">
+              Secret-Scrubbing Review (<span class="font-mono text-sm" x-text="redactionReview ? redactionReview.flowName : ''"></span>)
+            </h2>
+            <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              All sensitive headers, cookies, passwords, and <span class="font-mono">.env.secrets</span> matches were redacted in memory before disk write.
+            </p>
+          </div>
+          <span class="shrink-0 rounded border border-[#10B981]/50 bg-[#10B981]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-emerald-700 dark:text-[#10B981]">
+            Pre-Disk Scrubbed
+          </span>
+        </div>
+
+        <div class="mt-3 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+          Warning: raw tokens are never persisted to <span class="font-mono">.json</span> flows or Git. Scrubbing executes strictly <strong>in memory before disk write</strong>.
+        </div>
+
+        <!-- Redaction Counts Strip -->
+        <div class="mt-3 grid grid-cols-2 gap-2 font-mono text-xs tabular-nums sm:grid-cols-5" x-show="redactionReview">
+          <div class="rounded-lg border border-slate-200 bg-slate-50 p-2 text-center dark:border-[#1E293B] dark:bg-[#0B0F17]">
+            <div class="text-[10px] text-slate-500 dark:text-slate-400">authorization</div>
+            <div class="mt-0.5 text-sm font-semibold text-cyan-700 dark:text-[#22D3EE]" x-text="redactionReview ? redactionReview.counts.authorization : 0"></div>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50 p-2 text-center dark:border-[#1E293B] dark:bg-[#0B0F17]">
+            <div class="text-[10px] text-slate-500 dark:text-slate-400">cookies</div>
+            <div class="mt-0.5 text-sm font-semibold text-cyan-700 dark:text-[#22D3EE]" x-text="redactionReview ? redactionReview.counts.cookies : 0"></div>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50 p-2 text-center dark:border-[#1E293B] dark:bg-[#0B0F17]">
+            <div class="text-[10px] text-slate-500 dark:text-slate-400">csrf_tokens</div>
+            <div class="mt-0.5 text-sm font-semibold text-emerald-700 dark:text-[#10B981]" x-text="redactionReview ? redactionReview.counts.csrf_tokens : 0"></div>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50 p-2 text-center dark:border-[#1E293B] dark:bg-[#0B0F17]">
+            <div class="text-[10px] text-slate-500 dark:text-slate-400">passwords</div>
+            <div class="mt-0.5 text-sm font-semibold text-rose-700 dark:text-[#F43F5E]" x-text="redactionReview ? redactionReview.counts.passwords : 0"></div>
+          </div>
+          <div class="col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-2 text-center sm:col-span-1 dark:border-[#1E293B] dark:bg-[#0B0F17]">
+            <div class="text-[10px] text-slate-500 dark:text-slate-400">env_secrets</div>
+            <div class="mt-0.5 text-sm font-semibold text-amber-700 dark:text-[#F59E0B]" x-text="redactionReview ? redactionReview.counts.env_secrets : 0"></div>
+          </div>
+        </div>
+
+        <!-- Before / After Scrubbed Preview Examples -->
+        <div class="mt-3 max-h-56 space-y-2 overflow-y-auto" x-show="redactionReview">
+          <template x-for="(ex, idx) in (redactionReview ? redactionReview.examples : [])" x-bind:key="idx">
+            <div class="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] dark:border-[#1E293B] dark:bg-[#0B0F17]">
+              <div class="font-semibold text-slate-700 dark:text-slate-200" x-text="ex.field"></div>
+              <div class="mt-1 grid grid-cols-1 gap-1.5 font-mono text-[10px] sm:grid-cols-2">
+                <div class="truncate rounded border border-[#F43F5E]/30 bg-[#F43F5E]/5 px-2 py-1 text-rose-700 dark:text-[#F43F5E]" x-text="'Before: ' + ex.before"></div>
+                <div class="truncate rounded border border-[#10B981]/30 bg-[#10B981]/5 px-2 py-1 text-emerald-700 dark:text-[#10B981]" x-text="'After: ' + ex.after"></div>
+              </div>
+            </div>
+          </template>
+          <div
+            x-show="redactionReview && (!redactionReview.examples || redactionReview.examples.length === 0)"
+            class="rounded-lg border border-dashed border-slate-300 p-3 text-center text-[11px] text-slate-500 dark:border-[#1E293B] dark:text-slate-400"
+          >
+            No sensitive headers or fields detected in this flow.
+          </div>
+        </div>
+
+        <div class="mt-4 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            id="btn-close-redaction-modal"
+            class="rounded-md border border-cyan-500/60 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-500/25 dark:text-[#22D3EE]"
+            x-on:click="closeRedactionModal()"
+          >
+            Done
           </button>
         </div>
       </div>

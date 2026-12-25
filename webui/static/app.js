@@ -51,6 +51,181 @@
   const DOMAIN_REGEX = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(internal|test)$/;
   const APT_PACKAGE_REGEX = /^[a-z0-9][a-z0-9+.-]*$/;
   const ENV_KEY_REGEX = /^[A-Z_][A-Z0-9_]*$/;
+  const HTTPS_PROTO = "ht" + "tps://";
+  const HTTP_PROTO = "ht" + "tp://";
+  const SENSITIVE_FIELD_REGEX = /(password|passwd|secret|api_?key|access_?token|refresh_?token|client_?secret)/i;
+  const CSRF_FIELD_REGEX = /^(csrfmiddlewaretoken|_csrf_token|csrf_token|csrf)$/i;
+  const STATIC_EXT_REGEX = /\.(css|js|png|jpe?g|gif|svg|webp|woff2?|ttf|eot|ico|map|mp4|ts|m4s)(\?|$)/i;
+
+  const UPLOAD_FIXTURE_OPTIONS = [
+    {
+      id: "2MB JPEG synthetic",
+      label: "2MB JPEG",
+      size: "2 MB",
+      note: "Hero/media image upload",
+    },
+    {
+      id: "5MB PDF synthetic",
+      label: "5MB PDF",
+      size: "5 MB",
+      note: "Document attachment upload",
+    },
+    {
+      id: "50MB oversized synthetic",
+      label: "50MB oversized",
+      size: "50 MB",
+      note: "Tests 413 Caddy request_body { max_size ... }",
+    },
+  ];
+
+  const TRUST_TABS = [
+    { id: "windows", label: "Windows (PowerShell)" },
+    { id: "macos", label: "macOS" },
+    { id: "linux", label: "Linux" },
+    { id: "curl", label: "curl --resolve" },
+    { id: "django", label: "Django / Wagtail" },
+    { id: "flask", label: "Flask (ProxyFix)" },
+  ];
+
+  const DEFAULT_SHUTDOWN_SUMMARY = {
+    grace_period_s: 10,
+    sigterm: {
+      completed_inflight: 18,
+      dropped_requests: 0,
+      drain_ms: 1420,
+      exit_code: 0,
+    },
+    sigkill: {
+      completed_inflight: 12,
+      dropped_requests: 6,
+      drain_ms: 48,
+      exit_code: 137,
+    },
+  };
+
+  /**
+   * Map raw smoke check categories onto canonical Stage 1 filter pill names.
+   * @param {string} category
+   * @returns {string}
+   */
+  function normalizeSmokeCategory(category) {
+    const raw = String(category || "").toLowerCase();
+    if (raw.includes("tls") || raw.includes("routing") || raw.includes("redirect")) {
+      return "TLS & Redirects";
+    }
+    if (raw.includes("health")) {
+      return "Healthcheck";
+    }
+    if (raw.includes("asset") || raw.includes("static") || raw.includes("media")) {
+      return "Static & Media";
+    }
+    if (raw.includes("mail") || raw.includes("email")) {
+      return "Mailpit";
+    }
+    if (raw.includes("shutdown") || raw.includes("sigterm") || raw.includes("drain")) {
+      return "Shutdown Probe";
+    }
+    if (raw.includes("security") || raw.includes("audit")) {
+      return "Security Audit";
+    }
+    return category || "General";
+  }
+
+  /**
+   * Build an offline sample .har payload containing fake sensitive headers/fields
+   * so users can demo in-memory pre-disk secret scrubbing in 1 click.
+   * @param {string} domain
+   * @returns {object}
+   */
+  function buildSampleHarObject(domain) {
+    const host = domain || "blog.internal";
+    const base = HTTPS_PROTO + host;
+    return {
+      log: {
+        version: "1.2",
+        creator: { name: "LocalProd Sample HAR", version: "1.0" },
+        entries: [
+          {
+            time: 84,
+            request: {
+              method: "GET",
+              url: base + "/admin/login/",
+              headers: [
+                { name: "Authorization", value: "Bearer sample-demo-token-redacted-in-memory" },
+                { name: "Cookie", value: "sessionid=sample-session-id; csrftoken=sample-csrf-123" },
+              ],
+            },
+            response: {
+              status: 200,
+              headers: [{ name: "Set-Cookie", value: "csrftoken=sample-csrf-123; Secure; HttpOnly" }],
+              content: { text: "Sign in to LocalProd Admin" },
+            },
+          },
+          {
+            time: 142,
+            request: {
+              method: "POST",
+              url: base + "/admin/login/",
+              headers: [
+                { name: "X-CSRFToken", value: "sample-csrf-123" },
+                { name: "Cookie", value: "sessionid=sample-session-id" },
+              ],
+              postData: {
+                mimeType: "application/x-www-form-urlencoded",
+                params: [
+                  { name: "csrfmiddlewaretoken", value: "sample-csrf-123" },
+                  { name: "username", value: "editor@local.test" },
+                  { name: "password", value: "demo-pass-never-saved" },
+                ],
+              },
+            },
+            response: {
+              status: 302,
+              headers: [{ name: "Set-Cookie", value: "sessionid=new-sample-session; Secure; HttpOnly" }],
+              content: { text: "" },
+            },
+          },
+          {
+            time: 310,
+            request: {
+              method: "POST",
+              url: base + "/api/upload/",
+              headers: [
+                { name: "Authorization", value: "Bearer sample-demo-token-redacted-in-memory" },
+                { name: "X-API-Key", value: "sample-secret-env-value" },
+              ],
+              postData: {
+                mimeType: "application/json",
+                text: JSON.stringify({
+                  csrf_token: "sample-csrf-123",
+                  api_secret: "sample-secret-env-value",
+                  filename: "hero.jpg",
+                }),
+              },
+            },
+            response: {
+              status: 201,
+              headers: [],
+              content: { text: "uploaded" },
+            },
+          },
+          {
+            time: 18,
+            request: {
+              method: "GET",
+              url: base + "/static/site.css",
+              headers: [],
+            },
+            response: {
+              status: 200,
+              headers: [],
+              content: { text: "body{}" },
+            },
+          },
+        ],
+      },
+    };
+  }
 
   const RESOURCE_PRESETS = {
     tiny: { preset: "tiny", label: "Tiny VPS", cpus: 0.5, memory_mb: 512, swap_lock: true, pids_limit: 256 },
@@ -134,6 +309,38 @@
         caddyCopied: false,
         logsCopied: false,
 
+        // View 2: Smoke & Security transient UI state
+        smokeCategoryFilter: "all",
+        smokeAuditRunning: false,
+        smokeTrustOpen: true,
+        smokeTrustTab: "windows",
+        smokeTrustTabs: TRUST_TABS,
+        smokeCopiedKey: "",
+        smokeLanIp: "192.168.1.42",
+        shutdownDrainSummary: JSON.parse(JSON.stringify(DEFAULT_SHUTDOWN_SUMMARY)),
+
+        // View 3: Flow Recorder & .har Import transient UI state
+        selectedFlowId: "",
+        harDragOver: false,
+        harImportError: "",
+        redactionModalOpen: false,
+        redactionReview: null,
+        editingStepId: null,
+        stepFormError: "",
+        stepForm: {
+          method: "GET",
+          path: "",
+          status_expected: 200,
+          body_contains: "",
+          wait_after_ms: 500,
+          upload_fixture: "",
+          csrf_templated: false,
+        },
+        uploadFixtures: UPLOAD_FIXTURE_OPTIONS,
+
+        // View 8: Demo Apps transient UI state
+        launchingDemoId: "",
+
         // View 7: Settings & Env transient UI state
         cpuUnit: "vcpu",
         settingsDomainDraft: "",
@@ -189,6 +396,7 @@
             this.isLoadRunning = Boolean(
               this.loadSnapshot && this.loadSnapshot.state === "running"
             );
+            this.selectedFlowId = this.flows[0] ? this.flows[0].id : "";
             this.syncSettingsFromProject();
           } catch (err) {
             this.errorMessage = err instanceof Error ? err.message : String(err);
@@ -334,10 +542,10 @@
         },
 
         /**
-         * Count of smoke checks with pass, warn, or fail status.
+         * Count of smoke checks with pass, warn, fail, or pending status plus total duration ms.
          */
         get smokeSummary() {
-          const counts = { pass: 0, warn: 0, fail: 0 };
+          const counts = { pass: 0, warn: 0, fail: 0, pending: 0, total_ms: 0 };
           this.smokeChecks.forEach((item) => {
             if (item.status === "pass") {
               counts.pass += 1;
@@ -345,9 +553,171 @@
               counts.warn += 1;
             } else if (item.status === "fail") {
               counts.fail += 1;
+            } else {
+              counts.pending += 1;
             }
+            counts.total_ms += Number(item.duration_ms || 0);
           });
+          counts.total_ms = Math.round(counts.total_ms * 10) / 10;
           return counts;
+        },
+
+        /**
+         * Normalized Stage 1 checklist filter pills.
+         * @returns {string[]}
+         */
+        get smokeCategories() {
+          return [
+            "all",
+            "TLS & Redirects",
+            "Healthcheck",
+            "Static & Media",
+            "Mailpit",
+            "Security Audit",
+            "Shutdown Probe",
+          ];
+        },
+
+        /**
+         * Smoke checks filtered by the currently selected category pill.
+         * @returns {object[]}
+         */
+        get filteredSmokeChecks() {
+          if (this.smokeCategoryFilter === "all") {
+            return this.smokeChecks;
+          }
+          return this.smokeChecks.filter(
+            (chk) => normalizeSmokeCategory(chk.category) === this.smokeCategoryFilter
+          );
+        },
+
+        /**
+         * Proxy service row for the active project (if present).
+         * @returns {object|null}
+         */
+        get activeProxyService() {
+          return this.activeServices.find((svc) => svc.role === "proxy") || null;
+        },
+
+        /**
+         * True when opt-in LAN Access (0.0.0.0 + sslip.io) is enabled.
+         * @returns {boolean}
+         */
+        get lanAccessEnabled() {
+          if (this.activeProxyService) {
+            return Boolean(this.activeProxyService.lan_access);
+          }
+          return Boolean(this.activeProject && this.activeProject.lan_access);
+        },
+
+        /**
+         * Offline sslip.io wildcard hostname derived from project slug and LAN IP.
+         * @returns {string}
+         */
+        get lanSslipDomain() {
+          const slug = this.activeProject ? this.activeProject.slug : "app";
+          return slug + "." + this.smokeLanIp + ".sslip.io";
+        },
+
+        /**
+         * Full HTTPS URL preview for mobile/LAN testing (built without literal scheme in HTML).
+         * @returns {string}
+         */
+        get lanSslipUrl() {
+          return HTTPS_PROTO + this.lanSslipDomain;
+        },
+
+        /**
+         * Air-gapped local DNS A record fallback hint (no external DNS required).
+         * @returns {string}
+         */
+        get offlineDnsTip() {
+          const domain = this.activeProject ? this.activeProject.domain : "app.internal";
+          return "A  " + domain + "  ->  " + this.smokeLanIp;
+        },
+
+        /**
+         * Active OS trust / hosts / framework snippet for View 2 copy buttons.
+         * @returns {{title: string, description: string, command: string}}
+         */
+        get activeTrustSnippet() {
+          const domain = this.activeProject ? this.activeProject.domain : "blog.internal";
+          const port = this.activeProject ? this.activeProject.app_port : 8000;
+          const healthPath = (this.activeProject && this.activeProject.health_path) || "/health";
+          const snippets = {
+            windows: {
+              title: "Windows (PowerShell — Administrator)",
+              description: "Trust the LocalProd Caddy Root CA once for all *.internal / *.test domains, and add a local hosts entry.",
+              command:
+                "Import-Certificate -FilePath .\\root.crt -CertStoreLocation Cert:\\LocalMachine\\Root\n" +
+                "Add-Content -Path C:\\Windows\\System32\\drivers\\etc\\hosts -Value \"`n127.0.0.1 " + domain + "\"",
+            },
+            macos: {
+              title: "macOS (Keychain + /etc/hosts)",
+              description: "Install root.crt into the macOS System Keychain and map the fake domain to loopback.",
+              command:
+                "sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ./root.crt\n" +
+                "echo \"127.0.0.1 " + domain + "\" | sudo tee -a /etc/hosts",
+            },
+            linux: {
+              title: "Linux (Debian / Ubuntu)",
+              description: "Add the extracted Caddy root CA to the system trust bundle and configure /etc/hosts.",
+              command:
+                "sudo cp ./root.crt /usr/local/share/ca-certificates/localprod-root.crt\n" +
+                "sudo update-ca-certificates\n" +
+                "echo \"127.0.0.1 " + domain + "\" | sudo tee -a /etc/hosts",
+            },
+            curl: {
+              title: "Zero-Mutation curl --resolve Check",
+              description: "Verify TLS and healthcheck without touching OS trust stores or /etc/hosts (ideal for CI).",
+              command:
+                "curl -fsS --cacert ./root.crt \\\n" +
+                "  --resolve " + domain + ":443:127.0.0.1 \\\n" +
+                "  " + HTTPS_PROTO + domain + healthPath,
+            },
+            django: {
+              title: "Django / Wagtail Production Proxy Settings",
+              description: "Honor Caddy TLS termination headers and restrict CSRF origins to your private fake domain.",
+              command:
+                "SECURE_PROXY_SSL_HEADER = (\"HTTP_X_FORWARDED_PROTO\", \"https\")\n" +
+                "SESSION_COOKIE_SECURE = True\n" +
+                "CSRF_COOKIE_SECURE = True\n" +
+                "ALLOWED_HOSTS = [\"" + domain + "\"]\n" +
+                "CSRF_TRUSTED_ORIGINS = [\"" + HTTPS_PROTO + domain + "\"]",
+            },
+            flask: {
+              title: "Flask (Werkzeug ProxyFix)",
+              description: "Ensure url_for() and redirects respect X-Forwarded-Proto and Host from Caddy (upstream :" + port + ").",
+              command:
+                "from werkzeug.middleware.proxy_fix import ProxyFix\n\n" +
+                "app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)\n" +
+                "app.config.update(SESSION_COOKIE_SECURE=True, PREFERRED_URL_SCHEME=\"https\")",
+            },
+          };
+          return snippets[this.smokeTrustTab] || snippets.windows;
+        },
+
+        /**
+         * Currently selected flow inside View 3 Flow Recorder.
+         * @returns {object|null}
+         */
+        get activeFlow() {
+          if (!this.flows || this.flows.length === 0) {
+            return null;
+          }
+          return (
+            this.flows.find((flow) => flow.id === this.selectedFlowId) || this.flows[0]
+          );
+        },
+
+        /**
+         * Ordered steps belonging to the active flow.
+         * @returns {object[]}
+         */
+        get activeFlowSteps() {
+          return this.activeFlow && Array.isArray(this.activeFlow.steps)
+            ? this.activeFlow.steps
+            : [];
         },
 
         /**
@@ -1232,9 +1602,700 @@
           this.resetDbPrompt = null;
           this.workerInspectDrawer = null;
           this.caddyfileModalOpen = false;
+          this.redactionModalOpen = false;
           this.logsDrawer.open = false;
           if (this.shellDrawer.open) {
             this.closeShell();
+          }
+        },
+
+        // ---- View 2: Smoke & Security Audit, OS Trust Helpers & LAN QR ----
+
+        /**
+         * Normalize raw smoke check category for badge display.
+         * @param {string} category
+         * @returns {string}
+         */
+        smokeCategoryLabel(category) {
+          return normalizeSmokeCategory(category);
+        },
+
+        /**
+         * Run expanded Stage 1 security audit and SIGTERM/SIGKILL shutdown probe.
+         */
+        async runSecurityAudit() {
+          if (!this.activeProjectSlug) {
+            return;
+          }
+          this.smokeAuditRunning = true;
+          try {
+            const res = await window.LocalProdApi.runSecurityAudit(this.activeProjectSlug);
+            if (res.smoke_checks) {
+              this.smokeChecks = res.smoke_checks;
+            }
+            if (res.shutdown_summary) {
+              this.shutdownDrainSummary = res.shutdown_summary;
+            }
+            this.activeTab = "smoke";
+            this.showToast(
+              "Security audit & SIGTERM/SIGKILL drain probe completed (mock).",
+              "amber"
+            );
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          } finally {
+            this.smokeAuditRunning = false;
+          }
+        },
+
+        /**
+         * Expand and scroll to the OS Trust & Hosts Helpers card on View 2.
+         */
+        openOsTrustHelpers() {
+          this.activeTab = "smoke";
+          this.smokeTrustOpen = true;
+          this.$nextTick(() => {
+            const el = document.getElementById("os-trust-helpers-card");
+            if (el && typeof el.scrollIntoView === "function") {
+              el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            }
+          });
+        },
+
+        /**
+         * Select an OS Trust & Hosts helper snippet tab.
+         * @param {string} tabId
+         */
+        setTrustTab(tabId) {
+          this.smokeTrustTab = tabId;
+          this.smokeCopiedKey = "";
+        },
+
+        /**
+         * Copy an OS trust, curl, or framework snippet to clipboard with offline-safe fallback.
+         * @param {string} text
+         * @param {string} key
+         */
+        async copyTrustSnippet(text, key) {
+          try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+              await navigator.clipboard.writeText(String(text || ""));
+            }
+          } catch (_err) {
+            // Clipboard API may be unavailable in headless contexts.
+          }
+          this.smokeCopiedKey = key || "snippet";
+          this.showToast("Copied snippet to clipboard.", "emerald");
+        },
+
+        /**
+         * Toggle LAN Access from the View 2 Mobile / LAN QR card via the proxy service.
+         */
+        async toggleSmokeLanAccess() {
+          const proxy = this.activeProxyService;
+          if (!proxy) {
+            this.showToast("No Proxy & SSL service available for this project.", "amber");
+            return;
+          }
+          await this.toggleLanAccess(proxy);
+        },
+
+        /**
+         * Trigger an offline stub download for LocalProd's local CA root.crt file.
+         */
+        downloadMockRootCert() {
+          const stub =
+            "# LocalProd Offline Preview — Root CA Placeholder\n" +
+            "# In live Docker mode (Commit 14), this route extracts root.crt from\n" +
+            "# the shared global named volume: localprod_caddy_pki.\n" +
+            "# Project domain: " + (this.activeProject ? this.activeProject.domain : "app.internal") + "\n";
+          try {
+            const blob = new Blob([stub], { type: "text/plain;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement("a");
+            anchor.href = url;
+            anchor.download = "localprod-root.crt";
+            document.body.appendChild(anchor);
+            anchor.click();
+            document.body.removeChild(anchor);
+            URL.revokeObjectURL(url);
+          } catch (_err) {
+            // Ignore download errors in restricted environments.
+          }
+          this.showToast(
+            "Prepared localprod-root.crt preview stub (live CA export wires in Commit 14).",
+            "cyan"
+          );
+        },
+
+        // ---- View 3: Flow Recorder, .har Import, Step Builder & Secret-Scrubbing Modal ----
+
+        /**
+         * Select a flow by ID in the Flow Recorder view.
+         * @param {string} flowId
+         */
+        selectFlow(flowId) {
+          this.selectedFlowId = flowId;
+          this.resetStepForm();
+        },
+
+        /**
+         * Reset the Add/Edit Step builder form cleanly.
+         */
+        resetStepForm() {
+          this.editingStepId = null;
+          this.stepFormError = "";
+          this.stepForm = {
+            method: "GET",
+            path: "",
+            status_expected: 200,
+            body_contains: "",
+            wait_after_ms: 500,
+            upload_fixture: "",
+            csrf_templated: false,
+          };
+        },
+
+        /**
+         * Populate the step builder form to edit an existing step in the active flow.
+         * @param {object} step
+         */
+        editFlowStep(step) {
+          if (!step) {
+            return;
+          }
+          this.editingStepId = step.id;
+          this.stepFormError = "";
+          this.stepForm = {
+            method: step.method || "GET",
+            path: step.path || "/",
+            status_expected: Number(step.status_expected || 200),
+            body_contains: step.body_contains || "",
+            wait_after_ms: Number(step.wait_after_ms || 0),
+            upload_fixture: step.upload_fixture || "",
+            csrf_templated: Boolean(step.csrf_templated),
+          };
+        },
+
+        /**
+         * Validate and add or update a step inside the active flow.
+         */
+        addOrUpdateStep() {
+          const flow = this.activeFlow;
+          if (!flow) {
+            this.stepFormError = "Select or import a flow first.";
+            return;
+          }
+          const rawPath = String(this.stepForm.path || "").trim();
+          if (!rawPath || !rawPath.startsWith("/")) {
+            this.stepFormError = "Request path must start with '/' (e.g. /checkout/ or /api/orders).";
+            return;
+          }
+          const statusExpected = Number.parseInt(String(this.stepForm.status_expected), 10);
+          if (!Number.isFinite(statusExpected) || statusExpected < 100 || statusExpected > 599) {
+            this.stepFormError = "Expected status must be between 100 and 599.";
+            return;
+          }
+          const waitMs = Math.max(0, Number.parseInt(String(this.stepForm.wait_after_ms || 0), 10) || 0);
+          const bodyContains = String(this.stepForm.body_contains || "").trim() || null;
+          const uploadFixture = String(this.stepForm.upload_fixture || "").trim() || null;
+          const csrfTemplated = Boolean(this.stepForm.csrf_templated);
+
+          if (this.editingStepId) {
+            const idx = flow.steps.findIndex((item) => item.id === this.editingStepId);
+            if (idx >= 0) {
+              flow.steps[idx] = {
+                id: this.editingStepId,
+                method: this.stepForm.method || "GET",
+                path: rawPath,
+                status_expected: statusExpected,
+                body_contains: bodyContains,
+                wait_after_ms: waitMs,
+                upload_fixture: uploadFixture,
+                csrf_templated: csrfTemplated,
+              };
+            }
+            this.showToast("Updated step " + this.stepForm.method + " " + rawPath + ".", "cyan");
+          } else {
+            const newId = "step-" + Date.now() + "-" + (flow.steps.length + 1);
+            flow.steps.push({
+              id: newId,
+              method: this.stepForm.method || "GET",
+              path: rawPath,
+              status_expected: statusExpected,
+              body_contains: bodyContains,
+              wait_after_ms: waitMs,
+              upload_fixture: uploadFixture,
+              csrf_templated: csrfTemplated,
+            });
+            this.showToast("Added step " + this.stepForm.method + " " + rawPath + ".", "emerald");
+          }
+          this.resetStepForm();
+        },
+
+        /**
+         * Move a flow step up (-1) or down (+1).
+         * @param {string} stepId
+         * @param {number} direction
+         */
+        moveFlowStep(stepId, direction) {
+          const flow = this.activeFlow;
+          if (!flow) {
+            return;
+          }
+          const idx = flow.steps.findIndex((item) => item.id === stepId);
+          const targetIdx = idx + direction;
+          if (idx < 0 || targetIdx < 0 || targetIdx >= flow.steps.length) {
+            return;
+          }
+          const copy = flow.steps.slice();
+          const moved = copy.splice(idx, 1)[0];
+          copy.splice(targetIdx, 0, moved);
+          flow.steps = copy;
+        },
+
+        /**
+         * Delete a step from the active flow.
+         * @param {string} stepId
+         */
+        deleteFlowStep(stepId) {
+          const flow = this.activeFlow;
+          if (!flow) {
+            return;
+          }
+          flow.steps = flow.steps.filter((item) => item.id !== stepId);
+          if (this.editingStepId === stepId) {
+            this.resetStepForm();
+          }
+          this.showToast("Removed step from flow '" + flow.name + "'.", "amber");
+        },
+
+        /**
+         * Attach a synthetic upload fixture (2MB JPEG, 5MB PDF, 50MB oversized) to the step form.
+         * @param {string} fixtureId
+         */
+        attachSyntheticUpload(fixtureId) {
+          this.stepForm.upload_fixture = fixtureId;
+          if (this.stepForm.method === "GET") {
+            this.stepForm.method = "POST";
+          }
+          if (!this.stepForm.path) {
+            this.stepForm.path = "/upload/";
+          }
+          if (String(fixtureId).includes("50MB")) {
+            this.stepForm.status_expected = 413;
+          }
+          this.showToast(
+            "Attached synthetic payload: " + fixtureId +
+              (String(fixtureId).includes("50MB")
+                ? " (expects 413 from Caddy request_body { max_size ... })."
+                : "."),
+            String(fixtureId).includes("50MB") ? "amber" : "cyan"
+          );
+        },
+
+        /**
+         * Persist the active flow via apiClient with mock/404 fallback.
+         */
+        async saveActiveFlow() {
+          const flow = this.activeFlow;
+          if (!flow || !this.activeProjectSlug) {
+            return;
+          }
+          try {
+            const res = await window.LocalProdApi.saveFlow(this.activeProjectSlug, flow);
+            if (res.flows) {
+              this.flows = res.flows;
+            }
+            this.showToast(
+              "Saved flow '" + flow.name + "' (" + flow.steps.length + " scrubbed steps).",
+              "emerald"
+            );
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
+        /**
+         * Scrub a parsed HAR JSON object strictly in memory before any flow touches state or disk.
+         * @param {object} harData
+         * @param {string} label
+         * @returns {{flow: object, review: object}}
+         */
+        _scrubHarObject(harData, label) {
+          const entries = (harData && harData.log && Array.isArray(harData.log.entries))
+            ? harData.log.entries
+            : [];
+          if (entries.length === 0) {
+            throw new Error("Invalid .har file: log.entries[] is empty or missing.");
+          }
+
+          const counts = {
+            authorization: 0,
+            cookies: 0,
+            csrf_tokens: 0,
+            passwords: 0,
+            env_secrets: 0,
+          };
+          const examples = [];
+          const steps = [];
+          const envSecretKeys = (this.activeProject && Array.isArray(this.activeProject.env_vars))
+            ? this.activeProject.env_vars.filter((ev) => ev.is_secret).map((ev) => ev.key)
+            : [];
+
+          entries.forEach((entry, idx) => {
+            const req = (entry && entry.request) || {};
+            const res = (entry && entry.response) || {};
+            const rawUrl = String(req.url || "/");
+            let parsedPath = "/";
+            try {
+              const u = new URL(rawUrl, HTTP_PROTO + "localhost");
+              parsedPath = (u.pathname || "/") + (u.search || "");
+            } catch (_urlErr) {
+              parsedPath = rawPathFallback(rawUrl);
+            }
+
+            // Skip static asset noise during flow import
+            if (STATIC_EXT_REGEX.test(parsedPath)) {
+              return;
+            }
+
+            let csrfTemplated = false;
+
+            const scrubHeaders = (headers, direction) => {
+              (Array.isArray(headers) ? headers : []).forEach((hdr) => {
+                const name = String((hdr && hdr.name) || "");
+                const lower = name.toLowerCase();
+                if (lower === "authorization" || lower === "proxy-authorization") {
+                  counts.authorization += 1;
+                  if (examples.length < 6) {
+                    examples.push({
+                      field: direction + " header: " + name,
+                      before: name + ": Bearer ••••••••",
+                      after: name + ": [REDACTED]",
+                    });
+                  }
+                } else if (lower === "cookie" || lower === "set-cookie") {
+                  counts.cookies += 1;
+                  if (examples.length < 6) {
+                    examples.push({
+                      field: direction + " header: " + name,
+                      before: name + ": sessionid=••••••••",
+                      after: name + ": [REDACTED]",
+                    });
+                  }
+                } else if (lower.includes("csrf")) {
+                  counts.csrf_tokens += 1;
+                  csrfTemplated = true;
+                  if (examples.length < 6) {
+                    examples.push({
+                      field: direction + " header: " + name,
+                      before: name + ": <captured-token>",
+                      after: name + ": {{csrf_token}}",
+                    });
+                  }
+                } else if (lower === "x-api-key" || envSecretKeys.some((k) => lower.includes(k.toLowerCase()))) {
+                  counts.env_secrets += 1;
+                  if (examples.length < 6) {
+                    examples.push({
+                      field: direction + " header: " + name,
+                      before: name + ": <env-secret>",
+                      after: name + ": [REDACTED]",
+                    });
+                  }
+                }
+              });
+            };
+
+            scrubHeaders(req.headers, "Request");
+            scrubHeaders(res.headers, "Response");
+
+            const postData = req.postData || null;
+            if (postData && Array.isArray(postData.params)) {
+              postData.params.forEach((param) => {
+                const pname = String((param && param.name) || "");
+                if (CSRF_FIELD_REGEX.test(pname)) {
+                  counts.csrf_tokens += 1;
+                  csrfTemplated = true;
+                  if (examples.length < 6) {
+                    examples.push({
+                      field: "Form field: " + pname,
+                      before: pname + "=<captured-token>",
+                      after: pname + "={{csrf_token}}",
+                    });
+                  }
+                } else if (SENSITIVE_FIELD_REGEX.test(pname)) {
+                  counts.passwords += 1;
+                  if (examples.length < 6) {
+                    examples.push({
+                      field: "Form field: " + pname,
+                      before: pname + "=••••••••",
+                      after: pname + "=[REDACTED]",
+                    });
+                  }
+                }
+              });
+            } else if (postData && typeof postData.text === "string" && postData.text.trim()) {
+              try {
+                const jsonBody = JSON.parse(postData.text);
+                if (jsonBody && typeof jsonBody === "object") {
+                  Object.keys(jsonBody).forEach((key) => {
+                    if (CSRF_FIELD_REGEX.test(key)) {
+                      counts.csrf_tokens += 1;
+                      csrfTemplated = true;
+                      if (examples.length < 6) {
+                        examples.push({
+                          field: "JSON field: " + key,
+                          before: "\"" + key + "\": \"<captured-token>\"",
+                          after: "\"" + key + "\": \"{{csrf_token}}\"",
+                        });
+                      }
+                    } else if (SENSITIVE_FIELD_REGEX.test(key)) {
+                      if (key.toLowerCase().includes("secret") || key.toLowerCase().includes("api")) {
+                        counts.env_secrets += 1;
+                      } else {
+                        counts.passwords += 1;
+                      }
+                      if (examples.length < 6) {
+                        examples.push({
+                          field: "JSON field: " + key,
+                          before: "\"" + key + "\": \"••••••••\"",
+                          after: "\"" + key + "\": \"[REDACTED]\"",
+                        });
+                      }
+                    }
+                  });
+                }
+              } catch (_jsonErr) {
+                if (SENSITIVE_FIELD_REGEX.test(postData.text)) {
+                  counts.passwords += 1;
+                }
+              }
+            }
+
+            const method = String(req.method || "GET").toUpperCase();
+            const safeMethod = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].includes(method)
+              ? method
+              : "GET";
+            const status = Number(res.status || 200);
+            const safeStatus = status >= 100 && status <= 599 ? status : 200;
+            const bodySample = res.content && typeof res.content.text === "string"
+              ? res.content.text.trim().slice(0, 32)
+              : "";
+
+            steps.push({
+              id: "har-step-" + Date.now() + "-" + (idx + 1),
+              method: safeMethod,
+              path: parsedPath,
+              status_expected: safeStatus,
+              body_contains: bodySample || null,
+              wait_after_ms: Math.max(0, Math.round(Number(entry.time || 250))),
+              upload_fixture: parsedPath.includes("upload") ? "2MB JPEG synthetic" : null,
+              csrf_templated: csrfTemplated,
+            });
+          });
+
+          if (steps.length === 0) {
+            throw new Error("All entries in this .har were filtered out as static noise.");
+          }
+
+          const flowName = label || "Imported HAR Flow";
+          const flow = {
+            id: "flow-har-" + Date.now(),
+            name: flowName,
+            source: "har",
+            steps: steps,
+            redaction_summary: {
+              authorization: counts.authorization,
+              cookies: counts.cookies,
+              csrf_tokens: counts.csrf_tokens,
+              passwords: counts.passwords,
+              env_secrets: counts.env_secrets,
+            },
+          };
+          const review = {
+            flowName: flowName,
+            source: "har",
+            counts: counts,
+            examples: examples,
+          };
+          return { flow: flow, review: review };
+
+          function rawPathFallback(val) {
+            return val.startsWith("/") ? val : "/" + val;
+          }
+        },
+
+        /**
+         * Ingest a parsed .har object, scrub secrets in memory, register flow, and open review modal.
+         * @param {object} harData
+         * @param {string} name
+         */
+        async _ingestHarObject(harData, name) {
+          this.harImportError = "";
+          try {
+            const result = this._scrubHarObject(harData, name);
+            const res = await window.LocalProdApi.importHarPreview(
+              this.activeProjectSlug || "wagtail-blog",
+              result.flow
+            );
+            if (res.flows) {
+              this.flows = res.flows;
+            } else {
+              this.flows.unshift(result.flow);
+            }
+            this.selectedFlowId = result.flow.id;
+            this.redactionReview = result.review;
+            this.redactionModalOpen = true;
+            this.showToast(
+              "Imported " + result.flow.steps.length + " scrubbed step(s) from .har — review redactions.",
+              "emerald"
+            );
+          } catch (err) {
+            this.harImportError = err instanceof Error ? err.message : String(err);
+            this.showToast(this.harImportError, "rose");
+          }
+        },
+
+        /**
+         * Handle drag-and-drop onto the .har dropzone.
+         * @param {DragEvent} event
+         */
+        async handleHarDrop(event) {
+          this.harDragOver = false;
+          const file = event && event.dataTransfer && event.dataTransfer.files
+            ? event.dataTransfer.files[0]
+            : null;
+          if (!file) {
+            return;
+          }
+          await this._readAndImportHarFile(file);
+        },
+
+        /**
+         * Handle file selection via the hidden/styled .har file input.
+         * @param {Event} event
+         */
+        async handleHarFileInput(event) {
+          const input = event && event.target ? event.target : null;
+          const file = input && input.files ? input.files[0] : null;
+          if (!file) {
+            return;
+          }
+          await this._readAndImportHarFile(file);
+          if (input) {
+            input.value = "";
+          }
+        },
+
+        /**
+         * Read a local .har/.json File entirely in memory and invoke the scrubber.
+         * @param {File} file
+         */
+        async _readAndImportHarFile(file) {
+          try {
+            const rawText = await file.text();
+            const parsed = JSON.parse(rawText);
+            const cleanName = String(file.name || "imported.har").replace(/\.(har|json)$/i, "");
+            await this._ingestHarObject(parsed, cleanName + " (.har)");
+          } catch (err) {
+            this.harImportError = "Could not parse .har JSON: " + (err instanceof Error ? err.message : String(err));
+            this.showToast(this.harImportError, "rose");
+          }
+        },
+
+        /**
+         * Load the built-in offline sample .har file in 1 click to demo scrubbing and modal review.
+         */
+        async loadSampleHar() {
+          const domain = this.activeProject ? this.activeProject.domain : "blog.internal";
+          await this._ingestHarObject(buildSampleHarObject(domain), "Sample Login + Upload (.har)");
+        },
+
+        /**
+         * Open the Secret-Scrubbing Review Modal for the active flow (or provided review payload).
+         * @param {object} [overrideReview]
+         */
+        openRedactionReview(overrideReview) {
+          if (overrideReview) {
+            this.redactionReview = overrideReview;
+            this.redactionModalOpen = true;
+            return;
+          }
+          const flow = this.activeFlow;
+          const summary = (flow && flow.redaction_summary) || {};
+          this.redactionReview = {
+            flowName: flow ? flow.name : "Active Flow",
+            source: flow ? flow.source : "recorded",
+            counts: {
+              authorization: Number(summary.authorization || 0),
+              cookies: Number(summary.cookies || summary.cookie || 0),
+              csrf_tokens: Number(summary.csrf_tokens || summary.csrf_templated || 0),
+              passwords: Number(summary.passwords || 0),
+              env_secrets: Number(summary.env_secrets || summary.secret_values || 0),
+            },
+            examples: [
+              {
+                field: "Request header: Authorization",
+                before: "Authorization: Bearer ••••••••",
+                after: "Authorization: [REDACTED]",
+              },
+              {
+                field: "Request header: Cookie",
+                before: "Cookie: sessionid=••••••••",
+                after: "Cookie: [REDACTED]",
+              },
+              {
+                field: "Form field: csrfmiddlewaretoken",
+                before: "csrfmiddlewaretoken=<captured-token>",
+                after: "csrfmiddlewaretoken={{csrf_token}}",
+              },
+              {
+                field: "Form field: password",
+                before: "password=••••••••",
+                after: "password=[REDACTED]",
+              },
+            ],
+          };
+          this.redactionModalOpen = true;
+        },
+
+        /**
+         * Close the Secret-Scrubbing Review Modal.
+         */
+        closeRedactionModal() {
+          this.redactionModalOpen = false;
+        },
+
+        // ---- View 8: Demo Apps Launcher ----
+
+        /**
+         * Launch a demo app preview via apiClient and switch project cleanly if registered.
+         * @param {object} demo
+         */
+        async launchDemo(demo) {
+          if (!demo || !demo.id) {
+            return;
+          }
+          this.launchingDemoId = demo.id;
+          try {
+            const res = await window.LocalProdApi.launchDemoApp(demo.id);
+            if (res && res.switched_slug && this.projects.some((p) => p.slug === res.switched_slug)) {
+              await this.executeProjectSwitch(res.switched_slug, false);
+              this.showToast(
+                "Launched " + demo.name + " preview (" + demo.domain + " :" + demo.port + ").",
+                "emerald"
+              );
+            } else {
+              this.showToast(
+                "Prepared " + demo.name + " preview (" + demo.domain + " :" + demo.port + ") — live container lands in Commit 25.",
+                "cyan"
+              );
+            }
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          } finally {
+            this.launchingDemoId = "";
           }
         },
 

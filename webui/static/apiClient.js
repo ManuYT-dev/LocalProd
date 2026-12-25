@@ -747,6 +747,151 @@
         }
       );
     }
+
+    /**
+     * Run expanded Stage 1 security audit and SIGTERM/SIGKILL shutdown probe.
+     * @param {string} slug
+     * @returns {Promise<object>}
+     */
+    async runSecurityAudit(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/audit",
+        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+        (state) => {
+          const checks = deepClone(state.smoke_checks || []);
+          const hasShutdown = checks.some((item) => item.id === "shutdown-probe");
+          if (!hasShutdown) {
+            checks.push({
+              id: "shutdown-probe",
+              category: "Shutdown Probe",
+              title: "SIGTERM graceful drain completes in-flight requests within 10s",
+              status: "pass",
+              detail: "Completed 18/18 in-flight requests in 1.4s; SIGKILL baseline dropped 6/18 (exit 137).",
+              duration_ms: 1420.0,
+            });
+          }
+          return {
+            slug: slug,
+            smoke_checks: checks,
+            shutdown_summary: {
+              grace_period_s: 10,
+              sigterm: {
+                completed_inflight: 18,
+                dropped_requests: 0,
+                drain_ms: 1420,
+                exit_code: 0,
+              },
+              sigkill: {
+                completed_inflight: 12,
+                dropped_requests: 6,
+                drain_ms: 48,
+                exit_code: 137,
+              },
+            },
+          };
+        }
+      );
+    }
+
+    /**
+     * Preview and register a client-scrubbed .har flow import in mock or live mode.
+     * @param {string} slug
+     * @param {object} flowPayload
+     * @returns {Promise<object>}
+     */
+    async importHarPreview(slug, flowPayload) {
+      const payload = deepClone(flowPayload || {});
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/flows/import-har",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify(payload),
+        },
+        (state) => {
+          if (!state.flows) {
+            state.flows = [];
+          }
+          if (payload.id) {
+            const existingIdx = state.flows.findIndex((item) => item.id === payload.id);
+            if (existingIdx >= 0) {
+              state.flows[existingIdx] = payload;
+            } else {
+              state.flows.unshift(payload);
+            }
+          }
+          return {
+            slug: slug,
+            flow: deepClone(payload),
+            flows: deepClone(state.flows),
+          };
+        }
+      );
+    }
+
+    /**
+     * Persist edits to a single user flow definition.
+     * @param {string} slug
+     * @param {object} flow
+     * @returns {Promise<object>}
+     */
+    async saveFlow(slug, flow) {
+      const payload = deepClone(flow || {});
+      const flowId = payload.id || "flow-custom";
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/flows/" + encodeURIComponent(flowId),
+        {
+          method: "PUT",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify(payload),
+        },
+        (state) => {
+          if (!state.flows) {
+            state.flows = [];
+          }
+          const idx = state.flows.findIndex((item) => item.id === flowId);
+          if (idx >= 0) {
+            state.flows[idx] = payload;
+          } else {
+            state.flows.push(payload);
+          }
+          return {
+            slug: slug,
+            flow: deepClone(payload),
+            flows: deepClone(state.flows),
+          };
+        }
+      );
+    }
+
+    /**
+     * Launch a built-in multi-framework demo application (preview mode in ?mock=1).
+     * @param {string} demoId
+     * @returns {Promise<object>}
+     */
+    async launchDemoApp(demoId) {
+      return this._request(
+        "/api/demos/" + encodeURIComponent(demoId) + "/launch",
+        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+        (state) => {
+          const demo = (state.demo_apps || []).find((item) => item.id === demoId);
+          if (!demo) {
+            throw new Error("Unknown demo app id: " + demoId);
+          }
+          const mapping = {
+            "demo-wagtail": "wagtail-blog",
+            "demo-flask": "flask-shop",
+            "demo-fastapi": "fastapi-api",
+          };
+          const matchedSlug = mapping[demoId] || null;
+          return {
+            demo: deepClone(demo),
+            switched_slug: matchedSlug,
+            status: "launched_preview",
+          };
+        }
+      );
+    }
   }
 
   window.LocalProdApiClient = LocalProdApiClient;
