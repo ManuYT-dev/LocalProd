@@ -18,6 +18,7 @@ from localprod.api.routes.config import router as config_router
 from localprod.api.routes.detect import router as detect_router
 from localprod.api.routes.docker import router as docker_router
 from localprod.api.routes.projects import router as projects_router
+from localprod.api.routes.shell import router as shell_router
 from localprod.api.security import (
     CSRF_COOKIE_NAME,
     LOCALPROD_HOME_ENV,
@@ -28,6 +29,7 @@ from localprod.api.security import (
 )
 from localprod.config.store import ProjectStore
 from localprod.docker.client import DockerManager
+from localprod.docker.pty_exec import DockerPtyExecClient
 from localprod.models import LocalProdModel, PrecheckResult
 
 DEFAULT_HOST: Final[str] = "127.0.0.1"
@@ -102,6 +104,7 @@ def create_app(
     ws_ticket_store: WsTicketStore | None = None,
     project_store: ProjectStore | None = None,
     docker_manager: DockerManager | None = None,
+    pty_exec_client: DockerPtyExecClient | None = None,
     persist_token: bool = False,
 ) -> FastAPI:
     """Create and configure the LocalProd FastAPI application."""
@@ -142,6 +145,7 @@ def create_app(
         if docker_manager is not None
         else DockerManager(localprod_home=auth.localprod_home, project_store=store)
     )
+    pty_client = pty_exec_client if pty_exec_client is not None else DockerPtyExecClient()
 
     fastapi_app = FastAPI(
         title="LocalProd",
@@ -154,6 +158,7 @@ def create_app(
     fastapi_app.state.ws_ticket_store = ticket_store
     fastapi_app.state.project_store = store
     fastapi_app.state.docker_manager = manager
+    fastapi_app.state.pty_exec_client = pty_client
     fastapi_app.state.allowed_origins = auth.allowed_origins
 
     static_dir = resolved_webui / "static"
@@ -214,6 +219,7 @@ def create_app(
     fastapi_app.include_router(detect_router)
     fastapi_app.include_router(config_router)
     fastapi_app.include_router(docker_router)
+    fastapi_app.include_router(shell_router)
     fastapi_app.add_middleware(SecurityHeadersMiddleware, csp_policy=CONTENT_SECURITY_POLICY)
     fastapi_app.add_middleware(HostAllowlistMiddleware, allowed_hosts=hosts)
     return fastapi_app
@@ -224,6 +230,7 @@ __all__ = [
     "DEFAULT_HOST",
     "DEFAULT_PORT",
     "DockerManager",
+    "DockerPtyExecClient",
     "HostAllowlistMiddleware",
     "ProjectStore",
     "REPO_ROOT",

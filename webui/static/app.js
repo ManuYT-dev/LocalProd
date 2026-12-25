@@ -296,6 +296,7 @@
           serviceName: "",
         },
         _logStreamHandle: null,
+        _shellMountSeq: 0,
         shellDrawer: {
           open: false,
           serviceId: "",
@@ -434,6 +435,9 @@
             window.addEventListener("beforeunload", () => {
               this._stopMockLoadTicker();
               this._stopLogStream();
+              if (window.LocalProdTerminal && typeof window.LocalProdTerminal.dispose === "function") {
+                window.LocalProdTerminal.dispose();
+              }
               if (window.LocalProdCharts && typeof window.LocalProdCharts.dispose === "function") {
                 window.LocalProdCharts.dispose();
               }
@@ -1627,21 +1631,60 @@
 
         /**
          * Mount LocalProdTerminal inside the Shell drawer host element.
+         * Uses mock PTY in ?mock=1 mode and an authenticated single-use WS ticket in live mode.
          */
-        _mountTerminal() {
+        async _mountTerminal() {
           const hostEl = document.getElementById("lp-xterm-container");
           if (!hostEl || !window.LocalProdTerminal) {
             return;
           }
-          window.LocalProdTerminal.mount(
-            hostEl,
-            this.activeProjectSlug || "localprod",
-            this.shellDrawer.serviceId || "app",
-            {
+          const mountSeq = (this._shellMountSeq || 0) + 1;
+          this._shellMountSeq = mountSeq;
+
+          const slug = this.activeProjectSlug || "localprod";
+          const serviceId = this.shellDrawer.serviceId || "app";
+
+          if (this.mockMode) {
+            window.LocalProdTerminal.mount(hostEl, slug, serviceId, {
               isDark: this.darkMode,
-              mockMode: this.mockMode,
+              mockMode: true,
+            });
+            return;
+          }
+
+          try {
+            const issued = await window.LocalProdApi.requestWsTicket("shell");
+            if (!this.shellDrawer.open || this._shellMountSeq !== mountSeq) {
+              return;
             }
-          );
+            const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+            const websocketUrl =
+              wsProto +
+              "//" +
+              window.location.host +
+              "/ws/shell/" +
+              encodeURIComponent(slug) +
+              "/" +
+              encodeURIComponent(serviceId) +
+              "?ticket=" +
+              encodeURIComponent(issued.ticket);
+            window.LocalProdTerminal.mount(hostEl, slug, serviceId, {
+              isDark: this.darkMode,
+              mockMode: false,
+              websocketUrl: websocketUrl,
+            });
+          } catch (err) {
+            if (!this.shellDrawer.open || this._shellMountSeq !== mountSeq) {
+              return;
+            }
+            const errMsg = err instanceof Error ? err.message : String(err);
+            window.LocalProdTerminal.mount(hostEl, slug, serviceId, {
+              isDark: this.darkMode,
+              mockMode: false,
+              errorMessage: "Failed to authenticate container shell: " + errMsg,
+            });
+            this.showToast(errMsg, "rose");
+          }
         },
 
         /**
@@ -1666,6 +1709,7 @@
          * Close the Shell drawer and dispose active xterm.js instance.
          */
         closeShell() {
+          this._shellMountSeq = (this._shellMountSeq || 0) + 1;
           this.shellDrawer.open = false;
           if (window.LocalProdTerminal && typeof window.LocalProdTerminal.dispose === "function") {
             window.LocalProdTerminal.dispose();

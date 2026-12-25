@@ -58,6 +58,7 @@
       this.resizeObserver = null;
       this.windowResizeHandler = null;
       this.dataDisposable = null;
+      this.resizeDisposable = null;
       this.socket = null;
       this.projectSlug = "";
       this.serviceName = "app";
@@ -176,6 +177,8 @@
 
       if (opts.websocketUrl && !this.isMock) {
         this._connectWebSocket(opts.websocketUrl);
+      } else if (!this.isMock && opts.errorMessage) {
+        this.terminal.writeln("\x1b[31m" + String(opts.errorMessage) + "\x1b[0m");
       } else {
         this._initMockShell();
       }
@@ -346,7 +349,27 @@
     }
 
     /**
-     * Hook for Commit 13 live authenticated WebSocket PTY connection.
+     * Send current xterm viewport dimensions to the container PTY backend.
+     */
+    _sendResize() {
+      if (
+        !this.terminal ||
+        !this.socket ||
+        this.socket.readyState !== window.WebSocket.OPEN
+      ) {
+        return;
+      }
+      const cols = Math.max(1, Math.min(500, Math.trunc(Number(this.terminal.cols) || 80)));
+      const rows = Math.max(1, Math.min(500, Math.trunc(Number(this.terminal.rows) || 24)));
+      try {
+        this.socket.send(JSON.stringify({ type: "resize", cols: cols, rows: rows }));
+      } catch (_err) {
+        // Ignore transient send errors while socket is closing.
+      }
+    }
+
+    /**
+     * Connect an authenticated WebSocket PTY stream to xterm.js.
      * @param {string} websocketUrl
      */
     _connectWebSocket(websocketUrl) {
@@ -355,20 +378,52 @@
       }
       this.terminal.writeln("\x1b[36mConnecting to container PTY...\x1b[0m");
       try {
-        this.socket = new window.WebSocket(websocketUrl);
-        this.socket.addEventListener("message", (event) => {
-          if (this.terminal && typeof event.data === "string") {
+        const ws = new window.WebSocket(websocketUrl);
+        ws.binaryType = "arraybuffer";
+        this.socket = ws;
+
+        ws.addEventListener("open", () => {
+          if (this.socket !== ws || !this.terminal) {
+            return;
+          }
+          this._sendResize();
+        });
+
+        ws.addEventListener("message", (event) => {
+          if (this.socket !== ws || !this.terminal) {
+            return;
+          }
+          if (typeof event.data === "string") {
             this.terminal.write(event.data);
+          } else if (event.data instanceof ArrayBuffer) {
+            this.terminal.write(new Uint8Array(event.data));
           }
         });
-        this.socket.addEventListener("close", () => {
-          if (this.terminal) {
-            this.terminal.writeln("\r\n\x1b[33m[PTY connection closed]\x1b[0m");
+
+        ws.addEventListener("error", () => {
+          if (this.socket !== ws || !this.terminal) {
+            return;
           }
+          this.terminal.writeln("\r\n\x1b[31m[PTY WebSocket error]\x1b[0m");
         });
+
+        ws.addEventListener("close", (event) => {
+          if (this.socket !== ws || !this.terminal) {
+            return;
+          }
+          const detail = event && event.reason ? ": " + event.reason : "";
+          this.terminal.writeln("\r\n\x1b[33m[PTY connection closed" + detail + "]\x1b[0m");
+        });
+
+        if (typeof this.terminal.onResize === "function") {
+          this.resizeDisposable = this.terminal.onResize(() => {
+            this._sendResize();
+          });
+        }
+
         this.dataDisposable = this.terminal.onData((data) => {
-          if (this.socket && this.socket.readyState === window.WebSocket.OPEN) {
-            this.socket.send(data);
+          if (this.socket === ws && ws.readyState === window.WebSocket.OPEN) {
+            ws.send(data);
           }
         });
       } catch (err) {
@@ -389,6 +444,7 @@
       }
       try {
         this.fitAddon.fit();
+        this._sendResize();
       } catch (_err) {
         // Ignore transient resize measurements before layout settles.
       }
@@ -409,18 +465,24 @@
      * Tear down terminal instance, resize listeners, and any active WebSocket.
      */
     dispose() {
+      if (this.resizeDisposable && typeof this.resizeDisposable.dispose === "function") {
+        this.resizeDisposable.dispose();
+      }
+      this.resizeDisposable = null;
+
       if (this.dataDisposable && typeof this.dataDisposable.dispose === "function") {
         this.dataDisposable.dispose();
       }
       this.dataDisposable = null;
 
       if (this.socket) {
+        const activeSocket = this.socket;
+        this.socket = null;
         try {
-          this.socket.close();
+          activeSocket.close();
         } catch (_err) {
           // Ignore already-closed sockets.
         }
-        this.socket = null;
       }
 
       if (this.resizeObserver) {

@@ -268,6 +268,7 @@ class DockerManager:
         self._lock = threading.Lock()
         self._compose_cmd_cache: list[str] | None = None
         self._runtime_dirs: dict[str, Path] = {}
+        self._slug_compose_projects: dict[str, str] = {}
         self._active_compose_project: str | None = None
 
     def resolve_compose_cmd(self) -> list[str]:
@@ -287,6 +288,32 @@ class DockerManager:
     def compose_project_name(self, slug: str) -> str:
         """Return the canonical Compose project name (`localprod_<slug>`) for `slug`."""
         return compose_project_name(slug)
+
+    def resolve_compose_project(self, slug: str) -> str:
+        """Return the tracked active Compose project for `slug`, or canonical `localprod_<slug>`."""
+        valid_slug = validate_slug(slug)
+        with self._lock:
+            tracked = self._slug_compose_projects.get(valid_slug)
+        if tracked is not None:
+            return tracked
+        return self.compose_project_name(valid_slug)
+
+    def find_running_container_id(
+        self,
+        slug: str,
+        service: str,
+        *,
+        profiles: Sequence[str] | None = None,
+        compose_project: str | None = None,
+    ) -> str:
+        """Locate the running container ID for `(slug, service)` via Compose project labels."""
+        target_cp = (
+            validate_compose_project_name(compose_project)
+            if compose_project is not None
+            else self.resolve_compose_project(slug)
+        )
+        target_svc = self._resolve_compose_service(service, profiles=profiles)
+        return self._find_container_id(target_cp, target_svc, include_stopped=False)
 
     def _collect_secret_values_for_redaction(self, slug: str | None = None) -> list[str]:
         """Collect secret values strictly in memory for redacting logs and error messages."""
@@ -553,6 +580,7 @@ class DockerManager:
 
         with self._lock:
             self._runtime_dirs[target_cp] = resolved_runtime_dir
+            self._slug_compose_projects[effective_project.slug] = target_cp
             if not target_cp.startswith("localprod_test_"):
                 self._active_compose_project = target_cp
 
@@ -607,6 +635,13 @@ class DockerManager:
 
         with self._lock:
             self._runtime_dirs.pop(valid_cp, None)
+            stale_slugs = [
+                key
+                for key, mapped_cp in self._slug_compose_projects.items()
+                if mapped_cp == valid_cp
+            ]
+            for stale_slug in stale_slugs:
+                self._slug_compose_projects.pop(stale_slug, None)
             if self._active_compose_project == valid_cp:
                 self._active_compose_project = None
 
