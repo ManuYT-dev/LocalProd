@@ -19,8 +19,22 @@
     constructor(options) {
       const opts = options || {};
       this.forceMock = Boolean(opts.forceMock);
-      this.token = "";
+      this.token = opts.token || this._readMetaContent("localprod-token");
+      this.csrfToken = opts.csrfToken || this._readMetaContent("localprod-csrf");
       this.mockState = null;
+    }
+
+    /**
+     * Read a server-injected `<meta name="...">` attribute safely.
+     * @param {string} name
+     * @returns {string}
+     */
+    _readMetaContent(name) {
+      if (typeof document === "undefined" || !document.querySelector) {
+        return "";
+      }
+      const el = document.querySelector('meta[name="' + name + '"]');
+      return el ? String(el.getAttribute("content") || "").trim() : "";
     }
 
     /**
@@ -49,15 +63,21 @@
     /**
      * Build headers for same-origin FastAPI calls (never targeting external origins).
      * @param {boolean} includeJson
+     * @param {boolean} [includeMutatingAuth=false]
      * @returns {Record<string, string>}
      */
-    _buildHeaders(includeJson) {
+    _buildHeaders(includeJson, includeMutatingAuth) {
       const headers = { Accept: "application/json" };
       if (includeJson) {
         headers["Content-Type"] = "application/json";
       }
-      if (this.token) {
-        headers["X-LocalProd-Token"] = this.token;
+      if (includeMutatingAuth) {
+        if (this.token) {
+          headers["X-LocalProd-Token"] = this.token;
+        }
+        if (this.csrfToken) {
+          headers["X-LocalProd-CSRF"] = this.csrfToken;
+        }
       }
       return headers;
     }
@@ -75,7 +95,20 @@
         return mockHandler(this._ensureMockState());
       }
 
-      const response = await window.fetch(path, init);
+      const fetchInit = Object.assign({ credentials: "same-origin" }, init || {});
+      const method = String(fetchInit.method || "GET").toUpperCase();
+      if (method === "POST" || method === "PUT" || method === "DELETE") {
+        const mergedHeaders = Object.assign({}, fetchInit.headers || {});
+        if (this.token && !mergedHeaders["X-LocalProd-Token"]) {
+          mergedHeaders["X-LocalProd-Token"] = this.token;
+        }
+        if (this.csrfToken && !mergedHeaders["X-LocalProd-CSRF"]) {
+          mergedHeaders["X-LocalProd-CSRF"] = this.csrfToken;
+        }
+        fetchInit.headers = mergedHeaders;
+      }
+
+      const response = await window.fetch(path, fetchInit);
       if (response.status === 404) {
         this.forceMock = true;
         return mockHandler(this._ensureMockState());
@@ -95,6 +128,43 @@
       }
 
       return response.json();
+    }
+
+    /**
+     * Query host Docker, Compose v2, RAM headroom, port conflict, and rootless Linux pre-checks.
+     * @param {number} [appPort]
+     * @returns {Promise<object>}
+     */
+    async getPrechecks(appPort) {
+      const hasPort = typeof appPort === "number" && Number.isFinite(appPort);
+      const query = hasPort ? "?app_port=" + encodeURIComponent(String(Math.trunc(appPort))) : "";
+      return this._request(
+        "/api/prechecks" + query,
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => deepClone(state.prechecks)
+      );
+    }
+
+    /**
+     * Request a single-use 30-second WebSocket authentication ticket.
+     * @param {"shell"|"logs"} [scope="shell"]
+     * @returns {Promise<{ticket: string, expires_in_s: number, scope: string}>}
+     */
+    async requestWsTicket(scope) {
+      const normalizedScope = scope === "logs" ? "logs" : "shell";
+      return this._request(
+        "/api/auth/ws-ticket",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify({ scope: normalizedScope }),
+        },
+        () => ({
+          ticket: "mock-ws-ticket-" + normalizedScope,
+          expires_in_s: 30,
+          scope: normalizedScope,
+        })
+      );
     }
 
     /**

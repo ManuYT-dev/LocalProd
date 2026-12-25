@@ -55,5 +55,5 @@ def ui(
             border_style="cyan",
         )
     )
-    fastapi_app = create_app(host=host, port=port)
+    fastapi_app = create_app(host=host, port=port, persist_token=True)
     uvicorn.run(fastapi_app, host=host, port=port)

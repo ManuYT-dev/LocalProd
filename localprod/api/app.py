@@ -1,17 +1,28 @@
-"""Minimal FastAPI static server with Host allowlist and strict CSP."""
+"""LocalProd FastAPI backend core with Host/Token/CSRF auth, WS tickets, and pre-checks."""
 
 from __future__ import annotations
 
-import json
+import html
+import os
 from pathlib import Path
-from typing import Final
+from typing import Annotated, Final, Literal
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import Body, Depends, FastAPI, Query
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from localprod import __version__
+from localprod.api.prechecks import run_prechecks
+from localprod.api.security import (
+    CSRF_COOKIE_NAME,
+    LOCALPROD_HOME_ENV,
+    HostAllowlistMiddleware,
+    SessionAuth,
+    WsTicketStore,
+    require_auth,
+)
+from localprod.models import LocalProdModel, PrecheckResult
 
 DEFAULT_HOST: Final[str] = "127.0.0.1"
 DEFAULT_PORT: Final[int] = 8787
@@ -23,48 +34,18 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent.parent
 WEBUI_DIR: Final[Path] = REPO_ROOT / "webui"
 
 
-class HostAllowlistMiddleware:
-    """Pure ASGI middleware rejecting requests whose Host header is not allowlisted."""
+class WsTicketRequest(LocalProdModel):
+    """Request body for minting a single-use WebSocket authentication ticket."""
 
-    def __init__(self, app: ASGIApp, allowed_hosts: frozenset[str]) -> None:
-        self.app = app
-        self.allowed_hosts = frozenset(h.strip().lower() for h in allowed_hosts)
+    scope: Literal["shell", "logs"] = "shell"
 
-    def _extract_host(self, scope: Scope) -> str:
-        """Extract and normalize the HTTP/WebSocket Host header value."""
-        for raw_key, raw_value in scope.get("headers", []):
-            if raw_key.lower() == b"host":
-                return raw_value.decode("latin-1").strip().lower()
-        return ""
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Enforce the Host allowlist on both HTTP and WebSocket connections."""
-        scope_type = scope.get("type")
-        if scope_type not in {"http", "websocket"}:
-            await self.app(scope, receive, send)
-            return
+class WsTicketResponse(LocalProdModel):
+    """Response payload for a freshly minted WebSocket authentication ticket."""
 
-        host_value = self._extract_host(scope)
-        if host_value not in self.allowed_hosts:
-            if scope_type == "websocket":
-                await send({"type": "websocket.close", "code": 1008})
-                return
-
-            body = json.dumps({"detail": "Forbidden host header"}).encode("utf-8")
-            await send(
-                {
-                    "type": "http.response.start",
-                    "status": 403,
-                    "headers": [
-                        (b"content-type", b"application/json"),
-                        (b"content-length", str(len(body)).encode("ascii")),
-                    ],
-                }
-            )
-            await send({"type": "http.response.body", "body": body})
-            return
-
-        await self.app(scope, receive, send)
+    ticket: str
+    expires_in_s: int
+    scope: str
 
 
 class SecurityHeadersMiddleware:
@@ -91,20 +72,58 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+def _inject_auth_meta_tags(raw_html: str, auth: SessionAuth) -> str:
+    """Inject per-launch token and CSRF `<meta>` tags into `index.html` without inline scripts."""
+    token_escaped = html.escape(auth.token, quote=True)
+    csrf_escaped = html.escape(auth.csrf_token, quote=True)
+    meta_block = (
+        f'    <meta name="localprod-token" content="{token_escaped}" />\n'
+        f'    <meta name="localprod-csrf" content="{csrf_escaped}" />\n'
+    )
+    head_close = "</head>"
+    if head_close in raw_html:
+        return raw_html.replace(head_close, f"{meta_block}  {head_close}", 1)
+    return f"{meta_block}{raw_html}"
+
+
 def create_app(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     allowed_hosts: set[str] | frozenset[str] | None = None,
     webui_dir: Path | None = None,
+    localprod_home: Path | None = None,
+    session_auth: SessionAuth | None = None,
+    ws_ticket_store: WsTicketStore | None = None,
+    persist_token: bool = False,
 ) -> FastAPI:
     """Create and configure the LocalProd FastAPI application."""
     _ = host
     resolved_webui = (webui_dir or WEBUI_DIR).resolve()
     hosts = (
-        frozenset(allowed_hosts)
+        frozenset(h.strip().lower() for h in allowed_hosts)
         if allowed_hosts is not None
         else frozenset({f"127.0.0.1:{port}", f"localhost:{port}"})
     )
+    allowed_origins = frozenset(f"http://{item}" for item in hosts)
+
+    auth = (
+        session_auth
+        if session_auth is not None
+        else SessionAuth(
+            port=port,
+            localprod_home=localprod_home,
+            allowed_origins=allowed_origins,
+        )
+    )
+    should_persist = (
+        persist_token
+        or localprod_home is not None
+        or bool(os.environ.get(LOCALPROD_HOME_ENV, "").strip())
+    )
+    if should_persist:
+        auth.persist()
+
+    ticket_store = ws_ticket_store if ws_ticket_store is not None else WsTicketStore()
 
     fastapi_app = FastAPI(
         title="LocalProd",
@@ -113,6 +132,9 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
+    fastapi_app.state.session_auth = auth
+    fastapi_app.state.ws_ticket_store = ticket_store
+    fastapi_app.state.allowed_origins = auth.allowed_origins
 
     static_dir = resolved_webui / "static"
     vendor_dir = resolved_webui / "vendor"
@@ -128,18 +150,64 @@ def create_app(
     )
 
     @fastapi_app.get("/", include_in_schema=False)
-    async def index() -> FileResponse:
-        """Serve the offline Mission Control UI shell."""
-        return FileResponse(resolved_webui / "index.html", media_type="text/html")
+    async def index() -> HTMLResponse:
+        """Serve the offline Mission Control UI shell with per-launch auth metadata."""
+        raw_html = (resolved_webui / "index.html").read_text(encoding="utf-8")
+        rendered_html = _inject_auth_meta_tags(raw_html, auth)
+        response = HTMLResponse(content=rendered_html)
+        response.set_cookie(
+            key=CSRF_COOKIE_NAME,
+            value=auth.csrf_token,
+            httponly=True,
+            samesite="strict",
+            path="/",
+            secure=False,
+        )
+        return response
 
     @fastapi_app.get("/api/health")
     async def health() -> dict[str, str]:
         """Return service health and application version."""
         return {"status": "ok", "version": __version__}
 
+    @fastapi_app.get("/api/prechecks", response_model=PrecheckResult)
+    async def prechecks(
+        app_port: Annotated[int, Query(ge=1, le=65535)] = 8000,
+    ) -> PrecheckResult:
+        """Run Docker, Compose v2, RAM headroom, port conflict, and rootless Linux pre-checks."""
+        return run_prechecks(app_port=app_port)
+
+    @fastapi_app.post(
+        "/api/auth/ws-ticket",
+        response_model=WsTicketResponse,
+        dependencies=[Depends(require_auth)],
+    )
+    async def issue_ws_ticket(
+        payload: Annotated[WsTicketRequest | None, Body()] = None,
+    ) -> WsTicketResponse:
+        """Issue a single-use 30-second WebSocket authentication ticket."""
+        scope = payload.scope if payload is not None else "shell"
+        issued = ticket_store.issue(scope=scope)
+        return WsTicketResponse(**issued)
+
     fastapi_app.add_middleware(SecurityHeadersMiddleware, csp_policy=CONTENT_SECURITY_POLICY)
     fastapi_app.add_middleware(HostAllowlistMiddleware, allowed_hosts=hosts)
     return fastapi_app
 
+
+__all__ = [
+    "CONTENT_SECURITY_POLICY",
+    "DEFAULT_HOST",
+    "DEFAULT_PORT",
+    "HostAllowlistMiddleware",
+    "REPO_ROOT",
+    "SecurityHeadersMiddleware",
+    "SessionAuth",
+    "WEBUI_DIR",
+    "WsTicketStore",
+    "app",
+    "create_app",
+    "require_auth",
+]
 
 app = create_app()
