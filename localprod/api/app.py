@@ -14,6 +14,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from localprod import __version__
 from localprod.api.prechecks import run_prechecks
+from localprod.api.routes.projects import router as projects_router
 from localprod.api.security import (
     CSRF_COOKIE_NAME,
     LOCALPROD_HOME_ENV,
@@ -22,6 +23,7 @@ from localprod.api.security import (
     WsTicketStore,
     require_auth,
 )
+from localprod.config.store import ProjectStore
 from localprod.models import LocalProdModel, PrecheckResult
 
 DEFAULT_HOST: Final[str] = "127.0.0.1"
@@ -94,6 +96,7 @@ def create_app(
     localprod_home: Path | None = None,
     session_auth: SessionAuth | None = None,
     ws_ticket_store: WsTicketStore | None = None,
+    project_store: ProjectStore | None = None,
     persist_token: bool = False,
 ) -> FastAPI:
     """Create and configure the LocalProd FastAPI application."""
@@ -124,6 +127,11 @@ def create_app(
         auth.persist()
 
     ticket_store = ws_ticket_store if ws_ticket_store is not None else WsTicketStore()
+    store = (
+        project_store
+        if project_store is not None
+        else ProjectStore(localprod_home=auth.localprod_home)
+    )
 
     fastapi_app = FastAPI(
         title="LocalProd",
@@ -134,6 +142,7 @@ def create_app(
     )
     fastapi_app.state.session_auth = auth
     fastapi_app.state.ws_ticket_store = ticket_store
+    fastapi_app.state.project_store = store
     fastapi_app.state.allowed_origins = auth.allowed_origins
 
     static_dir = resolved_webui / "static"
@@ -190,6 +199,7 @@ def create_app(
         issued = ticket_store.issue(scope=scope)
         return WsTicketResponse(**issued)
 
+    fastapi_app.include_router(projects_router)
     fastapi_app.add_middleware(SecurityHeadersMiddleware, csp_policy=CONTENT_SECURITY_POLICY)
     fastapi_app.add_middleware(HostAllowlistMiddleware, allowed_hosts=hosts)
     return fastapi_app
@@ -200,6 +210,7 @@ __all__ = [
     "DEFAULT_HOST",
     "DEFAULT_PORT",
     "HostAllowlistMiddleware",
+    "ProjectStore",
     "REPO_ROOT",
     "SecurityHeadersMiddleware",
     "SessionAuth",

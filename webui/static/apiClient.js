@@ -84,16 +84,20 @@
 
     /**
      * Execute a same-origin API request and fall back to mock state only on HTTP 404
-     * (unwired backend routes during UI-only commits).
+     * for unwired backend routes (disabled on wired routes via fallbackOn404=false).
      * @param {string} path
      * @param {RequestInit} [init]
      * @param {Function} mockHandler
+     * @param {{fallbackOn404?: boolean}} [options]
      * @returns {Promise<*>}
      */
-    async _request(path, init, mockHandler) {
+    async _request(path, init, mockHandler, options) {
       if (this.isMockMode()) {
         return mockHandler(this._ensureMockState());
       }
+
+      const fallbackOn404 =
+        !options || options.fallbackOn404 !== false;
 
       const fetchInit = Object.assign({ credentials: "same-origin" }, init || {});
       const method = String(fetchInit.method || "GET").toUpperCase();
@@ -109,7 +113,7 @@
       }
 
       const response = await window.fetch(path, fetchInit);
-      if (response.status === 404) {
+      if (response.status === 404 && fallbackOn404) {
         this.forceMock = true;
         return mockHandler(this._ensureMockState());
       }
@@ -119,7 +123,10 @@
         try {
           const errPayload = await response.json();
           if (errPayload && errPayload.detail) {
-            detail = String(errPayload.detail);
+            detail =
+              typeof errPayload.detail === "string"
+                ? errPayload.detail
+                : JSON.stringify(errPayload.detail);
           }
         } catch (_parseErr) {
           // Preserve HTTP status detail when body is non-JSON.
@@ -172,10 +179,131 @@
      * @returns {Promise<object>}
      */
     async getBootstrapState() {
-      return this._request(
+      if (this.isMockMode()) {
+        return deepClone(this._ensureMockState());
+      }
+      const projectsData = await this._request(
         "/api/projects",
         { method: "GET", headers: this._buildHeaders(false) },
-        (state) => deepClone(state)
+        (state) => deepClone(state),
+        { fallbackOn404: false }
+      );
+      let prechecksData = null;
+      try {
+        prechecksData = await this.getPrechecks();
+      } catch (_err) {
+        prechecksData = null;
+      }
+      return {
+        active_project_slug: projectsData.active_project_slug || "",
+        projects: projectsData.projects || [],
+        prechecks: prechecksData,
+        services: {},
+        smoke_checks: [],
+        flows: [],
+        load_config: null,
+        load_snapshot: null,
+        profile: null,
+        history: [],
+        demo_apps: [],
+        caddyfile_preview: {},
+        logs: {},
+      };
+    }
+
+    /**
+     * Fetch a single masked ProjectConfig by slug.
+     * @param {string} slug
+     * @returns {Promise<object>}
+     */
+    async getProject(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug),
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => {
+          const found = (state.projects || []).find((p) => p.slug === slug);
+          if (!found) {
+            throw new Error("Unknown project slug: " + slug);
+          }
+          return deepClone(found);
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Create or register a Managed or Attach Mode project.
+     * @param {object} payload
+     * @returns {Promise<object>}
+     */
+    async createProject(payload) {
+      return this._request(
+        "/api/projects",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(payload || {}),
+        },
+        (state) => {
+          const created = deepClone(payload || {});
+          state.projects.push(created);
+          if (!state.active_project_slug) {
+            state.active_project_slug = created.slug;
+          }
+          return deepClone(created);
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Unregister a project from registry.json without touching Managed repo files.
+     * @param {string} slug
+     * @returns {Promise<object>}
+     */
+    async deleteProject(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug),
+        {
+          method: "DELETE",
+          headers: this._buildHeaders(false, true),
+        },
+        (state) => {
+          state.projects = state.projects.filter((p) => p.slug !== slug);
+          if (state.active_project_slug === slug) {
+            state.active_project_slug = state.projects[0] ? state.projects[0].slug : null;
+          }
+          return {
+            deleted: slug,
+            active_project_slug: state.active_project_slug,
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Explicitly approve workspace trust so PRE_START_CMD / START_CMD may execute.
+     * @param {string} slug
+     * @returns {Promise<object>}
+     */
+    async trustProjectWorkspace(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/trust",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify({}),
+        },
+        (state) => {
+          const found = (state.projects || []).find((p) => p.slug === slug);
+          if (!found) {
+            throw new Error("Unknown project slug: " + slug);
+          }
+          found.workspace_trusted = true;
+          return deepClone(found);
+        },
+        { fallbackOn404: false }
       );
     }
 
@@ -187,11 +315,11 @@
      */
     async switchProject(slug, stopCurrent) {
       return this._request(
-        "/api/projects/switch",
+        "/api/projects/" + encodeURIComponent(slug) + "/activate",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
-          body: JSON.stringify({ slug: slug, stop_current: Boolean(stopCurrent) }),
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify({ stop_current: Boolean(stopCurrent) }),
         },
         (state) => {
           const exists = state.projects.some((project) => project.slug === slug);
@@ -211,7 +339,8 @@
             active_project_slug: state.active_project_slug,
             services: deepClone(state.services),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
@@ -597,17 +726,17 @@
     }
 
     /**
-     * Update non-secret project settings or resource limits (with mock/404 fallback).
+     * Update non-secret project settings or resource limits.
      * @param {string} slug
      * @param {object} patch
      * @returns {Promise<object>}
      */
     async updateProjectSettings(slug, patch) {
-      return this._request(
-        "/api/projects/" + encodeURIComponent(slug) + "/settings",
+      const result = await this._request(
+        "/api/projects/" + encodeURIComponent(slug),
         {
           method: "PUT",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify(patch || {}),
         },
         (state) => {
@@ -666,8 +795,13 @@
             services: deepClone(list),
             caddyfile_preview: deepClone(state.caddyfile_preview[slug] || ""),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
+      if (result && !result.project && result.slug) {
+        return { slug: result.slug, project: result };
+      }
+      return result;
     }
 
     /**
@@ -685,7 +819,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/env",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify({ key: cleanKey, value: rawValue, is_secret: isSecret }),
         },
         (state) => {
@@ -720,7 +854,8 @@
             env_var: deepClone(entry),
             env_vars: deepClone(proj.env_vars),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
@@ -738,7 +873,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/env/" + encodeURIComponent(key),
         {
           method: "PUT",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify({ is_secret: secretFlag }),
         },
         (state) => {
@@ -765,7 +900,8 @@
             env_var: deepClone(item),
             env_vars: deepClone(proj.env_vars),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
@@ -780,7 +916,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/env/" + encodeURIComponent(key),
         {
           method: "DELETE",
-          headers: this._buildHeaders(false),
+          headers: this._buildHeaders(false, true),
         },
         (state) => {
           const proj = state.projects.find((item) => item.slug === slug);
@@ -793,7 +929,8 @@
             removed: key,
             env_vars: deepClone(proj.env_vars),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
@@ -808,7 +945,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/env/" + encodeURIComponent(key) + "/reveal",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify({}),
         },
         () => {
@@ -818,7 +955,8 @@
             value: "[mock-secret:" + key + " — local .env.secrets]",
             is_mock: true,
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
