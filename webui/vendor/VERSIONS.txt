@@ -1,0 +1,5 @@
+alpine.min.js  size=44758  src=https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js
+chart.umd.min.js  size=206906  src=https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js
+xterm.min.js  size=289408  src=https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js
+xterm.css  size=5559  src=https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css
+addon-fit.min.js  size=1460  src=https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js

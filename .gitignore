@@ -1,0 +1,23 @@
+# Python environment & bytecode
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Test & lint caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+playwright-report/
+test-results/
+
+# LocalProd secrets & runtime artifacts
+.env.secrets
+.localprod-token
+session.token
+history/
+recordings/files/
+runtime/docker-compose.yml
+runtime/Caddyfile

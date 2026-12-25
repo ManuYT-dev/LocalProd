@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LocalProd — Mission Control</title>
+    <link rel="stylesheet" href="/static/app.css" />
+    <link rel="stylesheet" href="/vendor/xterm.css" />
+    <script src="/vendor/alpine.min.js" defer></script>
+    <script src="/vendor/chart.umd.min.js" defer></script>
+    <script src="/vendor/xterm.min.js" defer></script>
+    <script src="/vendor/addon-fit.min.js" defer></script>
+  </head>
+  <body class="min-h-screen antialiased">
+    <main class="mx-auto flex min-h-screen max-w-4xl flex-col items-center justify-center px-6 py-12">
+      <div class="lp-card w-full rounded-xl p-8 shadow-sm">
+        <div class="flex items-center justify-between gap-4 border-b border-[var(--lp-border)] pb-4">
+          <div>
+            <p class="text-xs font-semibold uppercase tracking-widest text-[#22D3EE]">
+              Mission Control
+            </p>
+            <h1 class="mt-1 text-2xl font-semibold tracking-tight">LocalProd</h1>
+          </div>
+          <span
+            class="inline-flex items-center gap-2 rounded-full border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-1 font-mono text-xs text-[#10B981] tabular-nums"
+          >
+            <span class="h-2 w-2 rounded-full bg-[#10B981]"></span>
+            v0.1.0 · offline ready
+          </span>
+        </div>
+
+        <p class="mt-5 text-sm leading-relaxed text-[var(--lp-text-muted)]">
+          Bootstrap complete. Compiled Tailwind CSS v4 and vendored Alpine.js, Chart.js, and
+          xterm.js assets are served locally from loopback with zero external network requests.
+        </p>
+
+        <div class="mt-6 grid grid-cols-2 gap-3 font-mono text-xs tabular-nums sm:grid-cols-4">
+          <div class="rounded-lg border border-[var(--lp-border)] p-3">
+            <div class="text-[var(--lp-text-muted)]">Canvas</div>
+            <div class="mt-1 text-[#22D3EE]">#0B0F17</div>
+          </div>
+          <div class="rounded-lg border border-[var(--lp-border)] p-3">
+            <div class="text-[var(--lp-text-muted)]">Healthy</div>
+            <div class="mt-1 text-[#10B981]">#10B981</div>
+          </div>
+          <div class="rounded-lg border border-[var(--lp-border)] p-3">
+            <div class="text-[var(--lp-text-muted)]">Warning</div>
+            <div class="mt-1 text-[#F59E0B]">#F59E0B</div>
+          </div>
+          <div class="rounded-lg border border-[var(--lp-border)] p-3">
+            <div class="text-[var(--lp-text-muted)]">Critical</div>
+            <div class="mt-1 text-[#F43F5E]">#F43F5E</div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

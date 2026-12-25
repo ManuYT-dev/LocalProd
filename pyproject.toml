@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "localprod"
+version = "0.1.0"
+description = "Lightweight, open-source local production parity tester for web frameworks."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "httpx[http2]",
+    "typer",
+    "rich",
+    "pyyaml",
+    "pydantic",
+    "psutil",
+    "segno",
+    'pywin32; sys_platform == "win32"',
+]
+
+[dependency-groups]
+dev = [
+    "pytailwindcss",
+    "pytest",
+    "pytest-playwright",
+    "ruff",
+]
+
+[project.scripts]
+localprod = "localprod.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["localprod*"]
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers"
+markers = [
+    "unit: fast mocked/offline unit tests",
+    "ui: headless Chromium Playwright UI tests",
+    "docker: live Docker Compose integration tests",
+]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
