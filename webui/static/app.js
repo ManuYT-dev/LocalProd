@@ -1614,9 +1614,24 @@
         /**
          * Open the strictly read-only View Generated Caddyfile modal.
          */
-        openCaddyfileModal() {
+        async openCaddyfileModal() {
           this.caddyCopied = false;
           this.caddyfileModalOpen = true;
+          const slug = this.activeProjectSlug;
+          if (
+            slug &&
+            window.LocalProdApi &&
+            typeof window.LocalProdApi.getCaddyfile === "function"
+          ) {
+            try {
+              const res = await window.LocalProdApi.getCaddyfile(slug);
+              if (res && typeof res.caddyfile === "string" && res.caddyfile) {
+                this.caddyfilePreview[slug] = res.caddyfile;
+              }
+            } catch (_err) {
+              // Preserve existing preview text if live endpoint is unreachable.
+            }
+          }
         },
 
         /**

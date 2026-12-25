@@ -1,7 +1,22 @@
-"""Canonical `.localprod/` configuration storage, path guards, and secret-split primitives."""
+"""Canonical `.localprod/` configuration storage, path guards, secret-split, and generators."""
 
 from __future__ import annotations
 
+from localprod.config.caddy import (
+    STRICT_DOMAIN_PATTERN,
+    TOXIPROXY_UPSTREAM,
+    render_caddyfile,
+    resolve_caddy_upstream,
+    validate_fake_domain,
+)
+from localprod.config.compose import (
+    DEFAULT_PKI_VOLUME,
+    HOST_GATEWAY_ENTRY,
+    SUPPORTED_PROFILES,
+    build_compose_dict,
+    render_compose_yaml,
+    write_runtime_configs,
+)
 from localprod.config.detect import (
     REQUIRED_DOCKERIGNORE_ENTRIES,
     DetectionResult,
@@ -21,6 +36,16 @@ from localprod.config.paths import (
     validate_project_path,
     validate_slug,
 )
+from localprod.config.presets import (
+    RESOURCE_PRESETS,
+    HeadroomAssessment,
+    ResourcePresetSpec,
+    compute_headroom,
+    cpu_pct_to_vcpu,
+    cpu_vcpu_to_pct,
+    get_resource_preset,
+    preset_to_resource_limits,
+)
 from localprod.config.store import (
     BIND_MOUNT_ERROR_MSG,
     ENV_KEY_PATTERN,
@@ -35,27 +60,46 @@ from localprod.config.store import (
 
 __all__ = [
     "BIND_MOUNT_ERROR_MSG",
+    "DEFAULT_PKI_VOLUME",
     "ENV_KEY_PATTERN",
+    "HOST_GATEWAY_ENTRY",
     "LOCALPROD_HOME_ENV",
     "MASKED_SECRET_PLACEHOLDER",
-    "DetectionResult",
-    "ProjectStore",
+    "RESOURCE_PRESETS",
     "REQUIRED_DOCKERIGNORE_ENTRIES",
     "REQUIRED_GITIGNORE_ENTRIES",
     "SLUG_PATTERN",
+    "STRICT_DOMAIN_PATTERN",
+    "SUPPORTED_PROFILES",
+    "TOXIPROXY_UPSTREAM",
+    "DetectionResult",
+    "HeadroomAssessment",
+    "ProjectStore",
+    "ResourcePresetSpec",
     "assert_no_forbidden_bind_mounts",
+    "build_compose_dict",
+    "compute_headroom",
+    "cpu_pct_to_vcpu",
+    "cpu_vcpu_to_pct",
     "detect_project",
     "ensure_localprod_gitignore",
     "format_env_secrets",
     "get_localprod_home",
+    "get_resource_preset",
     "parse_env_secrets",
+    "preset_to_resource_limits",
+    "render_caddyfile",
+    "render_compose_yaml",
     "render_dockerfile_prod",
     "render_dockerignore",
+    "resolve_caddy_upstream",
     "safe_join",
     "validate_apt_packages",
     "validate_env_key",
     "validate_env_value",
+    "validate_fake_domain",
     "validate_project_path",
     "validate_slug",
     "write_build_files",
+    "write_runtime_configs",
 ]

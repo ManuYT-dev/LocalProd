@@ -232,6 +232,28 @@
     }
 
     /**
+     * Fetch the strictly read-only generated Caddyfile preview for a project.
+     * @param {string} slug
+     * @returns {Promise<{slug: string, caddyfile: string, read_only: boolean}>}
+     */
+    async getCaddyfile(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/caddyfile",
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => {
+          const text =
+            (state.caddyfile_preview && state.caddyfile_preview[slug]) || "";
+          return {
+            slug: slug,
+            caddyfile: text,
+            read_only: true,
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
      * Create or register a Managed or Attach Mode project.
      * @param {object} payload
      * @returns {Promise<object>}
