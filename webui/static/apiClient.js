@@ -194,11 +194,27 @@
       } catch (_err) {
         prechecksData = null;
       }
+      const activeSlug = projectsData.active_project_slug || "";
+      const servicesMap = {};
+      const caddyPreviewMap = {};
+      if (activeSlug) {
+        try {
+          servicesMap[activeSlug] = await this.getServices(activeSlug);
+        } catch (_svcErr) {
+          servicesMap[activeSlug] = [];
+        }
+        try {
+          const caddyRes = await this.getCaddyfile(activeSlug);
+          caddyPreviewMap[activeSlug] = (caddyRes && caddyRes.caddyfile) || "";
+        } catch (_caddyErr) {
+          caddyPreviewMap[activeSlug] = "";
+        }
+      }
       return {
-        active_project_slug: projectsData.active_project_slug || "",
+        active_project_slug: activeSlug,
         projects: projectsData.projects || [],
         prechecks: prechecksData,
-        services: {},
+        services: servicesMap,
         smoke_checks: [],
         flows: [],
         load_config: null,
@@ -206,7 +222,7 @@
         profile: null,
         history: [],
         demo_apps: [],
-        caddyfile_preview: {},
+        caddyfile_preview: caddyPreviewMap,
         logs: {},
       };
     }
@@ -367,14 +383,37 @@
     }
 
     /**
-     * Start all services for a project stack.
+     * Fetch live service states and cgroup telemetry for a project.
      * @param {string} slug
+     * @returns {Promise<Array<object>>}
+     */
+    async getServices(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/services",
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => deepClone(state.services[slug] || []),
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Start all services for a project stack via Compose up.
+     * @param {string} slug
+     * @param {{stopCurrent?: boolean, build?: boolean}} [options]
      * @returns {Promise<object>}
      */
-    async startAll(slug) {
+    async startAll(slug, options) {
+      const opts = options || {};
       return this._request(
-        "/api/projects/" + encodeURIComponent(slug) + "/start",
-        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+        "/api/projects/" + encodeURIComponent(slug) + "/stack/up",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify({
+            stop_current: Boolean(opts.stopCurrent),
+            build: opts.build !== false,
+          }),
+        },
         (state) => {
           const list = state.services[slug] || [];
           list.forEach((svc) => {
@@ -385,19 +424,24 @@
             svc.ram_mb = svc.role === "app" ? 412.0 : 64.0;
           });
           return { slug: slug, services: deepClone(list) };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
     /**
-     * Stop all running services for a project stack.
+     * Stop all running services for a project stack via Compose stop.
      * @param {string} slug
      * @returns {Promise<object>}
      */
     async stopAll(slug) {
       return this._request(
-        "/api/projects/" + encodeURIComponent(slug) + "/stop",
-        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+        "/api/projects/" + encodeURIComponent(slug) + "/stack/stop",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify({}),
+        },
         (state) => {
           const list = state.services[slug] || [];
           list.forEach((svc) => {
@@ -407,7 +451,8 @@
             svc.throttled = false;
           });
           return { slug: slug, services: deepClone(list) };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
@@ -539,14 +584,34 @@
      * @returns {Promise<object>}
      */
     async serviceAction(slug, serviceId, action) {
-      return this._request(
-        "/api/projects/" +
+      const normalizedAction = String(action || "").trim().toLowerCase();
+      const isDockerLifecycle =
+        normalizedAction === "start" ||
+        normalizedAction === "stop" ||
+        normalizedAction === "restart" ||
+        normalizedAction === "sigkill" ||
+        normalizedAction === "reload";
+      const endpoint = isDockerLifecycle
+        ? "/api/projects/" +
+          encodeURIComponent(slug) +
+          "/services/" +
+          encodeURIComponent(serviceId) +
+          "/action"
+        : "/api/projects/" +
           encodeURIComponent(slug) +
           "/services/" +
           encodeURIComponent(serviceId) +
           "/" +
-          encodeURIComponent(action),
-        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+          encodeURIComponent(normalizedAction);
+      const bodyPayload = isDockerLifecycle ? { action: normalizedAction } : {};
+
+      return this._request(
+        endpoint,
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(bodyPayload),
+        },
         (state) => {
           const list = state.services[slug] || [];
           const svc = list.find((item) => item.id === serviceId);
@@ -612,7 +677,150 @@
             services: deepClone(list),
             logs: deepClone(logs),
           };
+        },
+        { fallbackOn404: !isDockerLifecycle }
+      );
+    }
+
+    /**
+     * Fetch a snapshot of recent redacted log lines for a service.
+     * @param {string} slug
+     * @param {string} serviceId
+     * @param {number} [tail=200]
+     * @returns {Promise<{slug: string, service: string, lines: Array<string>}>}
+     */
+    async getServiceLogs(slug, serviceId, tail) {
+      const count = Math.max(1, Math.min(5000, Number.parseInt(String(tail || 200), 10) || 200));
+      return this._request(
+        "/api/projects/" +
+          encodeURIComponent(slug) +
+          "/services/" +
+          encodeURIComponent(serviceId) +
+          "/logs?tail=" +
+          encodeURIComponent(String(count)),
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => {
+          const lines =
+            (state.logs && state.logs[slug] && state.logs[slug][serviceId]) || [];
+          return {
+            slug: slug,
+            service: serviceId,
+            lines: deepClone(lines.slice(-count)),
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Open a live Server-Sent Events log stream for a service (offline-safe in ?mock=1).
+     * @param {string} slug
+     * @param {string} serviceId
+     * @param {function(string): void} onLine
+     * @param {{tail?: number, onError?: function(*): void}} [options]
+     * @returns {{close: function(): void}}
+     */
+    streamServiceLogs(slug, serviceId, onLine, options) {
+      const opts = options || {};
+      const count = Math.max(
+        1,
+        Math.min(5000, Number.parseInt(String(opts.tail || 200), 10) || 200)
+      );
+      if (this.isMockMode() || typeof window.EventSource !== "function") {
+        return {
+          close: function () {},
+        };
+      }
+      const streamUrl =
+        "/api/projects/" +
+        encodeURIComponent(slug) +
+        "/services/" +
+        encodeURIComponent(serviceId) +
+        "/logs/stream?tail=" +
+        encodeURIComponent(String(count));
+      const source = new window.EventSource(streamUrl);
+      source.onmessage = function (event) {
+        if (typeof onLine === "function" && typeof event.data === "string") {
+          onLine(event.data);
         }
+      };
+      source.onerror = function (err) {
+        if (typeof opts.onError === "function") {
+          opts.onError(err);
+        }
+      };
+      return {
+        close: function () {
+          source.close();
+        },
+      };
+    }
+
+    /**
+     * Live-update running container cgroup CPU and memory limits via paired docker update.
+     * @param {string} slug
+     * @param {string} serviceId
+     * @param {{cpus?: number|null, memory_mb?: number|null, swap_lock?: boolean}} payload
+     * @returns {Promise<object>}
+     */
+    async updateServiceResources(slug, serviceId, payload) {
+      const body = payload || {};
+      return this._request(
+        "/api/projects/" +
+          encodeURIComponent(slug) +
+          "/services/" +
+          encodeURIComponent(serviceId) +
+          "/resources",
+        {
+          method: "PUT",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify({
+            cpus: body.cpus !== undefined ? body.cpus : null,
+            memory_mb: body.memory_mb !== undefined ? body.memory_mb : null,
+            swap_lock: body.swap_lock !== undefined ? Boolean(body.swap_lock) : true,
+          }),
+        },
+        (state) => {
+          const proj = state.projects.find((item) => item.slug === slug);
+          if (!proj) {
+            throw new Error("Unknown project slug: " + slug);
+          }
+          if (proj.mode === "attach") {
+            throw new Error("Container cgroup resource updates are disabled in Attach Mode.");
+          }
+          if (body.cpus !== undefined) {
+            proj.resources.cpus = body.cpus;
+          }
+          if (body.memory_mb !== undefined) {
+            proj.resources.memory_mb = body.memory_mb;
+          }
+          if (body.swap_lock !== undefined) {
+            proj.resources.swap_lock = Boolean(body.swap_lock);
+          }
+          proj.resources.preset =
+            proj.resources.cpus === null && proj.resources.memory_mb === null
+              ? "unlimited"
+              : "custom";
+
+          const list = state.services[slug] || [];
+          const svc = list.find((item) => item.id === serviceId);
+          if (svc) {
+            svc.cpu_cap_pct =
+              typeof proj.resources.cpus === "number"
+                ? Math.round(proj.resources.cpus * 100)
+                : null;
+            svc.ram_cap_mb =
+              typeof proj.resources.memory_mb === "number" ? proj.resources.memory_mb : null;
+          }
+          return {
+            slug: slug,
+            updated: true,
+            supported: true,
+            project: deepClone(proj),
+            services: deepClone(list),
+          };
+        },
+        { fallbackOn404: false }
       );
     }
 

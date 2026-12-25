@@ -295,6 +295,7 @@
           serviceId: "",
           serviceName: "",
         },
+        _logStreamHandle: null,
         shellDrawer: {
           open: false,
           serviceId: "",
@@ -432,6 +433,7 @@
             this.syncSettingsFromProject();
             window.addEventListener("beforeunload", () => {
               this._stopMockLoadTicker();
+              this._stopLogStream();
               if (window.LocalProdCharts && typeof window.LocalProdCharts.dispose === "function") {
                 window.LocalProdCharts.dispose();
               }
@@ -1476,6 +1478,58 @@
         },
 
         /**
+         * Stop any active live SSE log stream cleanly.
+         */
+        _stopLogStream() {
+          if (this._logStreamHandle && typeof this._logStreamHandle.close === "function") {
+            this._logStreamHandle.close();
+          }
+          this._logStreamHandle = null;
+        },
+
+        /**
+         * Connect snapshot + SSE log streaming for the open Logs drawer in live mode.
+         * @param {string} serviceId
+         */
+        async _connectLiveLogStream(serviceId) {
+          this._stopLogStream();
+          if (this.mockMode || !this.activeProjectSlug || !serviceId) {
+            return;
+          }
+          const slug = this.activeProjectSlug;
+          try {
+            const snap = await window.LocalProdApi.getServiceLogs(slug, serviceId, 200);
+            if (!this.logsByProject[slug]) {
+              this.logsByProject[slug] = {};
+            }
+            this.logsByProject[slug][serviceId] = Array.isArray(snap.lines) ? snap.lines : [];
+          } catch (_err) {
+            // Keep existing buffer if snapshot probe fails while stack is stopped.
+          }
+          if (!this.logsDrawer.open || this.logsDrawer.serviceId !== serviceId) {
+            return;
+          }
+          this._logStreamHandle = window.LocalProdApi.streamServiceLogs(
+            slug,
+            serviceId,
+            (line) => {
+              if (!this.logsByProject[slug]) {
+                this.logsByProject[slug] = {};
+              }
+              if (!Array.isArray(this.logsByProject[slug][serviceId])) {
+                this.logsByProject[slug][serviceId] = [];
+              }
+              const buf = this.logsByProject[slug][serviceId];
+              buf.push(line);
+              if (buf.length > 500) {
+                buf.shift();
+              }
+            },
+            { tail: 25 }
+          );
+        },
+
+        /**
          * Open the right-hand slide-over Logs drawer for a service row.
          * @param {object} svc
          */
@@ -1489,6 +1543,9 @@
             serviceId: svc.id,
             serviceName: svc.name,
           };
+          if (!this.mockMode) {
+            this._connectLiveLogStream(svc.id);
+          }
         },
 
         /**
@@ -1506,6 +1563,9 @@
             serviceId: target.id,
             serviceName: target.name,
           };
+          if (!this.mockMode) {
+            this._connectLiveLogStream(target.id);
+          }
         },
 
         /**
@@ -1542,6 +1602,7 @@
          * Close the Logs slide-over drawer.
          */
         closeLogs() {
+          this._stopLogStream();
           this.logsDrawer.open = false;
         },
 

@@ -110,7 +110,13 @@ def _apply_resource_limits(service_def: dict[str, Any], resources: ResourceLimit
 
 def _build_app_build_spec(project: ProjectConfig, project_dir: Path | None) -> dict[str, str]:
     """Build the Docker Compose `build` block for Managed Mode app/worker services."""
-    context = project_dir.as_posix() if project_dir is not None else "."
+    if project_dir is None:
+        context = "."
+    else:
+        raw_dir = str(project_dir)
+        # Preserve Windows UNC paths (`\\server\share\...`); `.as_posix()` turns `\\` into `//`
+        # which Docker Compose's Go path cleaner collapses into a broken `/server/share/...`.
+        context = raw_dir if raw_dir.startswith("\\\\") else project_dir.as_posix()
     dockerfile = "Dockerfile" if project.use_custom_dockerfile else "Dockerfile.prod"
     return {
         "context": context,

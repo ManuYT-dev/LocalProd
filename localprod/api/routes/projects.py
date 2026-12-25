@@ -30,6 +30,12 @@ class ProjectsListResponse(LocalProdModel):
     projects: list[ProjectConfig]
 
 
+class ProjectActivateRequest(LocalProdModel):
+    """Optional request body when switching the active project in `registry.json`."""
+
+    stop_current: bool = False
+
+
 class ProjectActivateResponse(LocalProdModel):
     """Response returned after switching the active project in `registry.json`."""
 
@@ -247,11 +253,19 @@ async def delete_project(slug: str, request: Request) -> ProjectDeleteResponse:
     response_model=ProjectActivateResponse,
     dependencies=[Depends(require_auth)],
 )
-async def activate_project(slug: str, request: Request) -> ProjectActivateResponse:
-    """Switch the active project in `registry.json`."""
+async def activate_project(
+    slug: str,
+    request: Request,
+    payload: ProjectActivateRequest | None = Body(default=None),  # noqa: B008
+) -> ProjectActivateResponse:
+    """Switch the active project in `registry.json` (optionally stopping any running stack)."""
     store = _get_store(request)
     try:
         valid_slug = store.set_active_project(slug)
+        if payload is not None and payload.stop_current:
+            manager = getattr(request.app.state, "docker_manager", None)
+            if manager is not None:
+                manager.switch_active_stack(valid_slug, stop_current=True)
         project = store.get_project(valid_slug, mask_secrets=True)
         return ProjectActivateResponse(active_project_slug=valid_slug, project=project)
     except KeyError as exc:
