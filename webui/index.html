@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/vendor/xterm.css" />
     <script src="/static/mockData.js" defer></script>
     <script src="/static/apiClient.js" defer></script>
+    <script src="/static/terminal.js" defer></script>
     <script src="/static/app.js" defer></script>
     <script src="/vendor/alpine.min.js" defer></script>
     <script src="/vendor/chart.umd.min.js" defer></script>
@@ -515,75 +516,538 @@
 
           <!-- 8 Mission Control Views (Shell Panels Populated with Shared Fixture Previews) -->
 
-          <!-- 1. Control Panel -->
+          <!-- 1. Control Panel (XAMPP-Style Services, Pre-Checks & Drawers) -->
           <section x-show="activeTab === 'control'" x-cloak class="space-y-4">
-            <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
-              <div class="lp-card rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-500 dark:text-slate-400">Active Stack</div>
-                <div class="mt-2 font-mono text-xl font-semibold tabular-nums" x-text="runningServiceCount + ' / ' + activeServices.length"></div>
-                <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">Managed containers &amp; proxy services</div>
+            <!-- Docker & Port Conflict Pre-Check Banner -->
+            <div
+              id="precheck-banner"
+              class="rounded-xl border px-4 py-3 text-xs"
+              x-bind:class="{
+                'border-[#10B981]/40 bg-[#10B981]/10 text-emerald-900 dark:text-emerald-200': precheckStatus === 'ready',
+                'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-amber-900 dark:text-amber-200': precheckStatus === 'warn',
+                'border-[#F43F5E]/40 bg-[#F43F5E]/10 text-rose-900 dark:text-rose-200': precheckStatus === 'error'
+              }"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span
+                    class="inline-flex h-2 w-2 shrink-0 rounded-full"
+                    x-bind:class="{
+                      'bg-[#10B981]': precheckStatus === 'ready',
+                      'bg-[#F59E0B]': precheckStatus === 'warn',
+                      'bg-[#F43F5E]': precheckStatus === 'error'
+                    }"
+                  ></span>
+                  <span class="font-semibold">
+                    Docker &amp; Port Pre-Check:
+                    <span
+                      x-text="precheckStatus === 'ready' ? 'Ready' : precheckStatus === 'warn' ? 'Ready (Headroom Notice)' : 'Action Required'"
+                    ></span>
+                  </span>
+                  <span
+                    x-show="prechecks"
+                    class="rounded bg-black/5 px-1.5 py-0.5 font-mono text-[11px] tabular-nums dark:bg-white/10"
+                    x-text="prechecks ? 'Docker ' + (prechecks.docker_version || '—') + ' · Compose v' + (prechecks.compose_version || '—') : ''"
+                  ></span>
+                  <span
+                    x-show="prechecks"
+                    class="rounded bg-black/5 px-1.5 py-0.5 font-mono text-[11px] tabular-nums dark:bg-white/10"
+                    x-text="prechecks && (!prechecks.port_conflicts || prechecks.port_conflicts.length === 0) ? 'Ports 80/443/app free' : (prechecks && prechecks.port_conflicts ? prechecks.port_conflicts.length + ' port conflict(s)' : '')"
+                  ></span>
+                </div>
+                <div
+                  x-show="prechecks"
+                  class="font-mono text-[11px] tabular-nums opacity-90"
+                  x-text="prechecks ? 'RAM: Host ' + prechecks.host_ram_mb + ' MB · Docker VM ' + prechecks.docker_vm_ram_mb + ' MB' : ''"
+                ></div>
               </div>
-              <div class="lp-card rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-500 dark:text-slate-400">Resource Preset</div>
+
+              <!-- Port Conflicts List -->
+              <template x-if="prechecks && prechecks.port_conflicts && prechecks.port_conflicts.length > 0">
+                <div class="mt-2 flex flex-wrap gap-2 font-mono text-[11px] tabular-nums">
+                  <template x-for="conflict in prechecks.port_conflicts" x-bind:key="conflict.port">
+                    <span class="rounded border border-[#F43F5E]/40 bg-[#F43F5E]/15 px-2 py-0.5">
+                      Port <span x-text="conflict.port"></span> in use by <span x-text="conflict.process || 'unknown'"></span>
+                      <span x-show="conflict.pid" x-text="' (PID ' + conflict.pid + ')'"></span>
+                    </span>
+                  </template>
+                </div>
+              </template>
+
+              <!-- Rootless Linux Privileged Port Warning -->
+              <div
+                x-show="prechecks && prechecks.rootless_port_blocked"
+                class="mt-2 font-mono text-[11px]"
+              >
+                Rootless Linux block: <span class="font-semibold">net.ipv4.ip_unprivileged_port_start</span> prevents binding ports &lt;1024 (80/443).
+              </div>
+
+              <!-- Additional Warnings -->
+              <template x-if="prechecks && prechecks.warnings && prechecks.warnings.length > 0">
+                <div class="mt-1.5 space-y-0.5 text-[11px] opacity-90">
+                  <template x-for="warn in prechecks.warnings" x-bind:key="warn">
+                    <div x-text="warn"></div>
+                  </template>
+                </div>
+              </template>
+            </div>
+
+            <!-- Compact Telemetry & Control Toolbar -->
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div class="lp-card rounded-xl p-3.5">
+                <div class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Active Stack</div>
+                <div class="mt-1 font-mono text-xl font-semibold tabular-nums" x-text="runningServiceCount + ' / ' + activeServices.length"></div>
+                <div class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span x-text="isAttachMode ? 'Proxy + external host app' : 'Managed containers &amp; proxy'"></span>
+                </div>
+              </div>
+              <div class="lp-card rounded-xl p-3.5">
+                <div class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Resource Preset</div>
                 <div
-                  class="mt-2 font-mono text-xl font-semibold uppercase text-cyan-700 tabular-nums dark:text-[#22D3EE]"
-                  x-text="activeProject ? activeProject.resources.preset : '—'"
+                  class="mt-1 font-mono text-xl font-semibold uppercase tabular-nums"
+                  x-bind:class="isAttachMode ? 'text-amber-600 dark:text-[#F59E0B]' : 'text-cyan-700 dark:text-[#22D3EE]'"
+                  x-text="isAttachMode ? 'ATTACH' : (activeProject ? activeProject.resources.preset : '—')"
                 ></div>
                 <div
-                  class="mt-1 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400"
-                  x-text="activeProject && activeProject.resources.cpus ? activeProject.resources.cpus + ' vCPU · ' + activeProject.resources.memory_mb + ' MB' : 'Unlimited (Attach / No Cgroup Cap)'"
+                  class="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400"
+                  x-text="isAttachMode ? 'Cgroup caps disabled (host process)' : (activeProject && activeProject.resources.cpus ? activeProject.resources.cpus + ' vCPU · ' + activeProject.resources.memory_mb + ' MB' : 'Unlimited (No Cgroup Cap)')"
                 ></div>
               </div>
-              <div class="lp-card rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-500 dark:text-slate-400">Docker &amp; Compose Pre-Check</div>
-                <div class="mt-2 font-mono text-xl font-semibold text-[#10B981] tabular-nums" x-text="prechecks && prechecks.docker_available ? 'Ready' : 'Offline'"></div>
-                <div
-                  class="mt-1 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400"
-                  x-text="prechecks ? 'Docker ' + prechecks.docker_version + ' · Compose ' + prechecks.compose_version : ''"
-                ></div>
+              <div class="lp-card flex flex-col justify-between rounded-xl p-3.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Mode &amp; Config Preview</span>
+                  <span
+                    class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                    x-bind:class="isAttachMode ? 'bg-[#F59E0B]/15 text-amber-700 dark:text-[#F59E0B]' : 'bg-[#22D3EE]/15 text-cyan-700 dark:text-[#22D3EE]'"
+                    x-text="isAttachMode ? 'Attach Mode' : 'Managed Mode'"
+                  ></span>
+                </div>
+                <div class="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    id="btn-toggle-mode-preview"
+                    class="inline-flex h-7 items-center rounded-md border border-slate-300 bg-slate-50 px-2 text-[11px] font-medium text-slate-700 transition hover:border-[#F59E0B]/70 hover:text-amber-700 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:border-[#F59E0B]/70 dark:hover:text-[#F59E0B]"
+                    title="Preview how Attach Mode disables app lifecycle and cgroup limit controls"
+                    x-on:click="togglePreviewMode()"
+                    x-text="isAttachMode ? 'Switch to Managed' : 'Preview Attach Mode'"
+                  ></button>
+                  <button
+                    type="button"
+                    id="btn-view-caddyfile"
+                    class="inline-flex h-7 items-center gap-1 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2 text-[11px] font-semibold text-cyan-800 transition hover:bg-cyan-500/20 dark:border-[#22D3EE]/50 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                    x-on:click="openCaddyfileModal()"
+                  >
+                    <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M14 2v6h6M16 13H8M16 17H8M10 9H8" />
+                    </svg>
+                    <span>View Generated Caddyfile</span>
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div class="lp-card rounded-xl p-4">
-              <div class="mb-3 flex items-center justify-between">
-                <h2 class="text-sm font-semibold">Services Overview</h2>
-                <span class="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                  Full XAMPP rows, Logs &amp; Shell drawers land in Commit 03
+            <!-- XAMPP-Style Service Rows Card -->
+            <div class="lp-card overflow-hidden rounded-xl">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-[#1E293B]">
+                <div class="flex items-center gap-2">
+                  <h2 class="text-sm font-semibold">Services</h2>
+                  <span class="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                    XAMPP-style stack controls
+                  </span>
+                </div>
+                <span
+                  x-show="isAttachMode"
+                  class="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-[#F59E0B]"
+                >
+                  Attach Mode active — Your App lifecycle &amp; cgroup caps disabled
                 </span>
               </div>
+
               <div class="divide-y divide-slate-200 dark:divide-[#1E293B]">
                 <template x-for="svc in activeServices" x-bind:key="svc.id">
-                  <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                    <div class="flex items-center gap-2.5">
-                      <span
-                        class="h-2 w-2 rounded-full"
-                        x-bind:class="{
-                          'bg-[#10B981]': svc.status === 'running',
-                          'bg-[#F43F5E]': svc.status === 'error',
-                          'bg-slate-400 dark:bg-slate-600': svc.status === 'stopped' || svc.status === 'disabled',
-                          'bg-[#F59E0B]': svc.status === 'starting'
-                        }"
-                      ></span>
-                      <span class="font-medium" x-text="svc.name"></span>
-                      <span
-                        x-show="svc.oom_killed"
-                        class="rounded border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-700 tabular-nums dark:text-[#F43F5E]"
-                      >
-                        OOM 137
-                      </span>
-                      <span
-                        x-show="svc.throttled"
-                        class="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 tabular-nums dark:text-[#F59E0B]"
-                      >
-                        THROTTLED
-                      </span>
+                  <article
+                    class="px-4 py-3 transition hover:bg-slate-50/70 dark:hover:bg-[#172033]/50"
+                    x-bind:data-service-row="svc.id"
+                    x-bind:data-service-role="svc.role"
+                  >
+                    <!-- Top Row: Identity, Status Badges, Port, CPU/RAM Bars -->
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                      <div class="min-w-0 flex-1">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span
+                            class="h-2 w-2 shrink-0 rounded-full"
+                            x-bind:class="{
+                              'bg-[#10B981]': svc.status === 'running',
+                              'bg-[#F43F5E]': svc.status === 'error',
+                              'bg-slate-400 dark:bg-slate-600': svc.status === 'stopped' || svc.status === 'disabled',
+                              'bg-[#F59E0B]': svc.status === 'starting'
+                            }"
+                          ></span>
+                          <span class="text-xs font-semibold text-slate-900 dark:text-slate-100" x-text="svc.name"></span>
+                          <span
+                            class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tabular-nums"
+                            x-bind:class="{
+                              'bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]': svc.status === 'running',
+                              'bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]': svc.status === 'error',
+                              'bg-slate-200 text-slate-600 dark:bg-[#1E293B] dark:text-slate-300': svc.status === 'stopped' || svc.status === 'disabled',
+                              'bg-[#F59E0B]/15 text-amber-700 dark:text-[#F59E0B]': svc.status === 'starting'
+                            }"
+                            x-text="svc.status"
+                          ></span>
+                          <span
+                            x-show="svc.optional"
+                            class="rounded border border-slate-300/70 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-500 dark:border-[#1E293B] dark:text-slate-400"
+                          >
+                            optional
+                          </span>
+                          <span
+                            x-show="svc.oom_killed || svc.exit_code === 137"
+                            class="rounded border border-[#F43F5E]/50 bg-[#F43F5E]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-700 tabular-nums dark:text-[#F43F5E]"
+                            title="Container exited with code 137 (OOMKilled or SIGKILL)"
+                          >
+                            OOM 137
+                          </span>
+                          <span
+                            x-show="svc.throttled"
+                            class="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 tabular-nums dark:text-[#F59E0B]"
+                            title="Container hit cgroup CPU quota throttling"
+                          >
+                            THROTTLED
+                          </span>
+                          <span
+                            x-show="svc.role === 'proxy' && svc.throttling_mode !== 'off'"
+                            class="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-700 tabular-nums dark:text-[#F59E0B]"
+                            x-text="'NET ' + svc.throttling_mode"
+                          ></span>
+                          <span
+                            x-show="svc.role === 'proxy' && svc.lan_access"
+                            class="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-700 dark:text-[#F59E0B]"
+                            title="Binding 0.0.0.0:80/443 — exposed on local network"
+                          >
+                            LAN 0.0.0.0
+                          </span>
+                          <span
+                            x-show="svc.role === 'mailpit' && activeMailpitChaos"
+                            class="rounded border border-[#F43F5E]/50 bg-[#F43F5E]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-rose-700 dark:text-[#F43F5E]"
+                          >
+                            CHAOS ON
+                          </span>
+                        </div>
+
+                        <!-- Attach Mode Explanatory Inline Hint on Your App -->
+                        <div
+                          x-show="isLifecycleDisabled(svc)"
+                          class="mt-1 inline-flex items-center gap-1 rounded bg-[#F59E0B]/10 px-1.5 py-0.5 text-[10px] text-amber-800 dark:text-[#F59E0B]"
+                          title="Managed locally outside LocalProd — lifecycle &amp; cgroup limits disabled in Attach Mode"
+                        >
+                          <span>Managed locally outside LocalProd — lifecycle &amp; cgroup limits disabled in Attach Mode</span>
+                        </div>
+
+                        <!-- DB Snapshot Meta Hint -->
+                        <div
+                          x-show="svc.role === 'db' && activeDbSnapshotMeta"
+                          class="mt-1 font-mono text-[10px] text-emerald-700 tabular-nums dark:text-[#10B981]"
+                          x-text="activeDbSnapshotMeta"
+                        ></div>
+                      </div>
+
+                      <!-- Port & CPU/RAM Usage vs. Cap Bars -->
+                      <div class="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
+                        <span
+                          class="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-slate-700 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300"
+                          x-text="formatServicePort(svc)"
+                        ></span>
+
+                        <!-- CPU Bar -->
+                        <div
+                          class="w-28"
+                          x-bind:class="isLifecycleDisabled(svc) ? 'opacity-45' : ''"
+                          x-bind:title="isLifecycleDisabled(svc) ? 'Cgroup CPU limit disabled in Attach Mode' : (svc.cpu_cap_pct ? 'CPU usage vs configured cap' : 'No CPU cgroup cap (Unlimited)')"
+                        >
+                          <div class="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                            <span>CPU</span>
+                            <span x-text="isLifecycleDisabled(svc) ? 'n/a' : (svc.cpu_pct.toFixed(1) + '%' + (svc.cpu_cap_pct ? ' / ' + Math.round(svc.cpu_cap_pct) + '%' : ''))"></span>
+                          </div>
+                          <div class="mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-[#0B0F17]">
+                            <div
+                              class="h-full rounded-full transition-all"
+                              x-bind:class="cpuBarClass(svc)"
+                              x-bind:style="'width: ' + (svc.cpu_cap_pct ? usagePct(svc.cpu_pct, svc.cpu_cap_pct) : (svc.status === 'running' ? 12 : 0)) + '%'"
+                            ></div>
+                          </div>
+                        </div>
+
+                        <!-- RAM Bar -->
+                        <div
+                          class="w-32"
+                          x-bind:class="isLifecycleDisabled(svc) ? 'opacity-45' : ''"
+                          x-bind:title="isLifecycleDisabled(svc) ? 'Cgroup memory limit disabled in Attach Mode' : (svc.ram_cap_mb ? 'RAM usage vs configured cap' : 'No RAM cgroup cap (Unlimited)')"
+                        >
+                          <div class="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                            <span>RAM</span>
+                            <span x-text="isLifecycleDisabled(svc) ? Math.round(svc.ram_mb) + ' MB' : (Math.round(svc.ram_mb) + (svc.ram_cap_mb ? ' / ' + Math.round(svc.ram_cap_mb) + 'M' : ' MB'))"></span>
+                          </div>
+                          <div class="mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-[#0B0F17]">
+                            <div
+                              class="h-full rounded-full transition-all"
+                              x-bind:class="ramBarClass(svc)"
+                              x-bind:style="'width: ' + (svc.ram_cap_mb ? usagePct(svc.ram_mb, svc.ram_cap_mb) : (svc.status === 'running' ? 15 : 0)) + '%'"
+                            ></div>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                    <div class="flex items-center gap-4 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                      <span x-text="svc.port ? ':' + svc.port : 'internal'"></span>
-                      <span x-text="svc.cpu_pct.toFixed(1) + '% CPU'"></span>
-                      <span x-text="Math.round(svc.ram_mb) + (svc.ram_cap_mb ? ' / ' + Math.round(svc.ram_cap_mb) + ' MB' : ' MB')"></span>
+
+                    <!-- Bottom Row: Service-Specific Action Buttons -->
+                    <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <!-- Proxy & SSL (Caddy) Controls -->
+                      <template x-if="svc.role === 'proxy'">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 hover:text-cyan-700 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:text-[#22D3EE]"
+                            x-on:click="serviceAction(svc, svc.status === 'running' ? 'stop' : 'start')"
+                            x-text="svc.status === 'running' ? 'Stop' : 'Start'"
+                          ></button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            title="Reload Caddyfile without dropping local CA TLS certificates"
+                            x-on:click="serviceAction(svc, 'reload')"
+                          >
+                            Reload
+                          </button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="openLogs(svc)"
+                          >
+                            Logs
+                          </button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-[#22D3EE]/50 bg-[#22D3EE]/10 px-2 text-[11px] font-medium text-cyan-800 hover:bg-[#22D3EE]/20 dark:text-[#22D3EE]"
+                            x-on:click="openSite()"
+                          >
+                            Open Site
+                          </button>
+
+                          <!-- Network Throttling Selector (Off / 4G / 3G) -->
+                          <label class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-600 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300">
+                            <span class="whitespace-nowrap">Throttle</span>
+                            <select
+                              id="select-proxy-throttling"
+                              aria-label="Network Throttling"
+                              class="bg-transparent font-mono text-[11px] font-semibold text-slate-900 focus:outline-none dark:text-slate-100"
+                              x-bind:value="svc.throttling_mode"
+                              x-on:change="setThrottling(svc, $event.target.value)"
+                            >
+                              <option value="off">Off</option>
+                              <option value="4g">4G</option>
+                              <option value="3g">3G</option>
+                            </select>
+                          </label>
+
+                          <!-- LAN Access Opt-In Toggle -->
+                          <button
+                            type="button"
+                            id="btn-lan-access-toggle"
+                            role="switch"
+                            x-bind:aria-checked="svc.lan_access.toString()"
+                            class="inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition"
+                            x-bind:class="svc.lan_access
+                              ? 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-amber-800 dark:text-[#F59E0B]'
+                              : 'border-slate-300 bg-white text-slate-700 hover:border-[#F59E0B]/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200'"
+                            title="Default binds safe 127.0.0.1 loopback only. Enabling LAN Access binds 0.0.0.0:80/443 with sslip.io — avoid on public Wi-Fi."
+                            x-on:click="toggleLanAccess(svc)"
+                          >
+                            <span
+                              class="h-1.5 w-1.5 rounded-full"
+                              x-bind:class="svc.lan_access ? 'bg-[#F59E0B]' : 'bg-slate-400'"
+                            ></span>
+                            <span>LAN Access: <strong x-text="svc.lan_access ? 'ON' : 'OFF'"></strong></span>
+                          </button>
+                        </div>
+                      </template>
+
+                      <!-- Your App Controls -->
+                      <template x-if="svc.role === 'app'">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 transition hover:border-cyan-500/60 disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-bind:disabled="isLifecycleDisabled(svc)"
+                            x-bind:title="isLifecycleDisabled(svc) ? 'Disabled in Attach Mode — manage the host process outside LocalProd' : ''"
+                            x-on:click="serviceAction(svc, svc.status === 'running' ? 'stop' : 'start')"
+                            x-text="svc.status === 'running' ? 'Stop' : 'Start'"
+                          ></button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 transition hover:border-cyan-500/60 disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-bind:disabled="isLifecycleDisabled(svc)"
+                            x-bind:title="isLifecycleDisabled(svc) ? 'Disabled in Attach Mode — restart the host process outside LocalProd' : 'Graceful SIGTERM restart using stop_grace_period'"
+                            x-on:click="serviceAction(svc, 'restart')"
+                          >
+                            Restart (SIGTERM)
+                          </button>
+                          <button
+                            type="button"
+                            id="btn-app-sigkill"
+                            class="h-7 rounded-md border border-[#F43F5E]/50 bg-[#F43F5E]/10 px-2 text-[11px] font-semibold text-rose-700 transition hover:bg-[#F43F5E]/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-[#F43F5E]"
+                            x-bind:disabled="isLifecycleDisabled(svc)"
+                            x-bind:title="isLifecycleDisabled(svc) ? 'Disabled in Attach Mode' : 'Abrupt SIGKILL crash-recovery test (requires confirmation)'"
+                            x-on:click="serviceAction(svc, 'sigkill')"
+                          >
+                            Force Kill (SIGKILL)
+                          </button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="openLogs(svc)"
+                          >
+                            Logs
+                          </button>
+                          <button
+                            type="button"
+                            id="btn-app-shell"
+                            class="inline-flex h-7 items-center gap-1 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2 text-[11px] font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:border-[#22D3EE]/50 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                            x-on:click="openShell(svc)"
+                          >
+                            <span class="font-mono">&gt;_</span>
+                            <span>Shell</span>
+                          </button>
+                        </div>
+                      </template>
+
+                      <!-- Background Worker Controls -->
+                      <template x-if="svc.role === 'worker'">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="serviceAction(svc, svc.status === 'running' ? 'stop' : 'start')"
+                            x-text="svc.status === 'running' ? 'Stop' : 'Start'"
+                          ></button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="serviceAction(svc, 'restart')"
+                          >
+                            Restart
+                          </button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="openLogs(svc)"
+                          >
+                            Logs
+                          </button>
+                          <button
+                            type="button"
+                            id="btn-worker-inspect"
+                            class="h-7 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2 text-[11px] font-medium text-cyan-800 hover:bg-cyan-500/20 dark:border-[#22D3EE]/40 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                            x-on:click="openWorkerInspect(svc)"
+                          >
+                            Inspect Active
+                          </button>
+                        </div>
+                      </template>
+
+                      <!-- Database / Cache Controls -->
+                      <template x-if="svc.role === 'db'">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="serviceAction(svc, svc.status === 'running' ? 'stop' : 'start')"
+                            x-text="svc.status === 'running' ? 'Stop' : 'Start'"
+                          ></button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="serviceAction(svc, 'restart')"
+                          >
+                            Restart
+                          </button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="openLogs(svc)"
+                          >
+                            Logs
+                          </button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-[#10B981]/50 bg-[#10B981]/10 px-2 text-[11px] font-medium text-emerald-800 hover:bg-[#10B981]/20 dark:text-[#10B981]"
+                            title="Safe logical snapshot using pg_dump -Fc"
+                            x-on:click="serviceAction(svc, 'snapshot')"
+                          >
+                            Snapshot
+                          </button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2 text-[11px] font-medium text-cyan-800 hover:bg-cyan-500/20 dark:border-[#22D3EE]/50 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                            title="Terminates active sessions then runs pg_restore --clean --if-exists"
+                            x-on:click="serviceAction(svc, 'restore')"
+                          >
+                            Restore
+                          </button>
+                          <button
+                            type="button"
+                            id="btn-db-reset"
+                            class="h-7 rounded-md border border-[#F43F5E]/50 bg-[#F43F5E]/10 px-2 text-[11px] font-semibold text-rose-700 hover:bg-[#F43F5E]/20 dark:text-[#F43F5E]"
+                            title="Wipe database schema (requires inline confirmation)"
+                            x-on:click="serviceAction(svc, 'reset')"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      </template>
+
+                      <!-- Email Sink (Mailpit) Controls -->
+                      <template x-if="svc.role === 'mailpit'">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="serviceAction(svc, svc.status === 'running' ? 'stop' : 'start')"
+                            x-text="svc.status === 'running' ? 'Stop' : 'Start'"
+                          ></button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:border-cyan-500/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="openLogs(svc)"
+                          >
+                            Logs
+                          </button>
+                          <button
+                            type="button"
+                            class="h-7 rounded-md border border-[#22D3EE]/50 bg-[#22D3EE]/10 px-2 text-[11px] font-medium text-cyan-800 hover:bg-[#22D3EE]/20 dark:text-[#22D3EE]"
+                            x-on:click="openInbox(svc)"
+                          >
+                            Open Inbox (127.0.0.1:8025)
+                          </button>
+                          <button
+                            type="button"
+                            id="btn-mailpit-chaos"
+                            class="inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition"
+                            x-bind:class="activeMailpitChaos
+                              ? 'border-[#F43F5E]/60 bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]'
+                              : 'border-slate-300 bg-white text-slate-700 hover:border-[#F59E0B]/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200'"
+                            title="Dynamic SMTP fault injection via PUT /api/v1/chaos — no container restart"
+                            x-on:click="toggleMailpitChaos(svc)"
+                          >
+                            <span
+                              class="h-1.5 w-1.5 rounded-full"
+                              x-bind:class="activeMailpitChaos ? 'bg-[#F43F5E]' : 'bg-slate-400'"
+                            ></span>
+                            <span>Chaos: <strong x-text="activeMailpitChaos ? 'ON' : 'OFF'"></strong></span>
+                          </button>
+                        </div>
+                      </template>
                     </div>
-                  </div>
+                  </article>
                 </template>
               </div>
             </div>
@@ -753,6 +1217,311 @@
             </div>
           </section>
         </main>
+      </div>
+    </div>
+
+    <!-- Right Slide-Over Drawer: Service Logs -->
+    <div
+      x-cloak
+      x-show="logsDrawer.open"
+      id="drawer-logs"
+      class="fixed inset-0 z-40 flex justify-end bg-slate-950/60 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="drawer-logs-title"
+      x-on:click.self="closeLogs()"
+    >
+      <div class="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-[#1E293B] dark:bg-[#121826]">
+        <div class="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-[#1E293B]">
+          <div class="min-w-0">
+            <h2 id="drawer-logs-title" class="truncate text-sm font-semibold">
+              Logs — <span x-text="logsDrawer.serviceName"></span>
+            </h2>
+            <p class="font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+              <span x-text="activeProjectSlug"></span> · <span x-text="activeLogLines.length + ' line(s)'"></span>
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <select
+              aria-label="Select service logs"
+              class="h-7 rounded-md border border-slate-300 bg-slate-50 px-1.5 font-mono text-[11px] dark:border-[#1E293B] dark:bg-[#0B0F17]"
+              x-bind:value="logsDrawer.serviceId"
+              x-on:change="switchLogsService($event.target.value)"
+            >
+              <template x-for="svc in activeServices" x-bind:key="svc.id">
+                <option x-bind:value="svc.id" x-text="svc.id"></option>
+              </template>
+            </select>
+            <button
+              type="button"
+              id="btn-logs-clear"
+              class="h-7 rounded-md border border-slate-300 px-2 text-[11px] font-medium hover:bg-slate-100 dark:border-[#1E293B] dark:hover:bg-[#1E293B]"
+              x-on:click="clearLogs()"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              id="btn-logs-copy"
+              class="h-7 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2 text-[11px] font-medium text-cyan-800 dark:text-[#22D3EE]"
+              x-on:click="copyLogs()"
+              x-text="logsCopied ? 'Copied' : 'Copy'"
+            ></button>
+            <button
+              type="button"
+              id="btn-logs-close"
+              class="h-7 rounded-md border border-slate-300 px-2 text-[11px] font-medium hover:bg-slate-100 dark:border-[#1E293B] dark:hover:bg-[#1E293B]"
+              x-on:click="closeLogs()"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+        <div class="flex-1 overflow-auto bg-slate-50 p-3 font-mono text-[11px] leading-relaxed tabular-nums dark:bg-[#0B0F17]">
+          <template x-if="activeLogLines.length === 0">
+            <div class="text-slate-500 dark:text-slate-400">No log lines in buffer.</div>
+          </template>
+          <template x-for="(line, idx) in activeLogLines" x-bind:key="idx">
+            <div class="whitespace-pre-wrap break-all py-0.5" x-bind:class="logLineClass(line)" x-text="line"></div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Slide-Over Drawer: xterm.js Container Shell -->
+    <div
+      x-cloak
+      x-show="shellDrawer.open"
+      id="drawer-shell"
+      class="fixed inset-x-0 bottom-0 z-40 flex h-[340px] flex-col border-t border-cyan-500/40 bg-white shadow-2xl dark:border-[#22D3EE]/40 dark:bg-[#121826]"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby="drawer-shell-title"
+    >
+      <div class="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2 dark:border-[#1E293B]">
+        <div class="flex min-w-0 items-center gap-2">
+          <span class="h-2 w-2 rounded-full bg-[#10B981]"></span>
+          <h2 id="drawer-shell-title" class="truncate font-mono text-xs font-semibold">
+            Shell — <span x-text="shellDrawer.serviceName"></span>
+          </h2>
+          <span
+            x-show="mockMode"
+            class="rounded border border-[#22D3EE]/40 bg-[#22D3EE]/10 px-1.5 py-0.5 font-mono text-[10px] uppercase text-cyan-700 dark:text-[#22D3EE]"
+          >
+            Mock PTY
+          </span>
+        </div>
+        <div class="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            id="btn-shell-resize"
+            class="h-7 rounded-md border border-slate-300 px-2 text-[11px] font-medium hover:bg-slate-100 dark:border-[#1E293B] dark:hover:bg-[#1E293B]"
+            x-on:click="fitShell()"
+          >
+            Resize
+          </button>
+          <button
+            type="button"
+            id="btn-shell-reconnect"
+            class="h-7 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2 text-[11px] font-medium text-cyan-800 dark:text-[#22D3EE]"
+            x-on:click="reconnectShell()"
+          >
+            Reconnect
+          </button>
+          <button
+            type="button"
+            id="btn-shell-close"
+            class="h-7 rounded-md border border-slate-300 px-2 text-[11px] font-medium hover:bg-slate-100 dark:border-[#1E293B] dark:hover:bg-[#1E293B]"
+            x-on:click="closeShell()"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+      <div class="min-h-0 flex-1 overflow-hidden bg-slate-50 p-2 dark:bg-[#0B0F17]">
+        <div id="lp-xterm-container" class="h-full w-full overflow-hidden"></div>
+      </div>
+    </div>
+
+    <!-- Read-Only Modal: View Generated Caddyfile -->
+    <div
+      x-cloak
+      x-show="caddyfileModalOpen"
+      id="modal-caddyfile"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="caddyfile-modal-title"
+      x-on:click.self="closeCaddyfileModal()"
+    >
+      <div class="lp-card flex w-full max-w-2xl flex-col rounded-xl p-5 shadow-2xl">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 id="caddyfile-modal-title" class="text-base font-semibold">
+              Generated Caddyfile (<span class="font-mono" x-text="activeProjectSlug"></span>)
+            </h2>
+            <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Read-only preview — edit settings in Settings &amp; Env
+            </p>
+          </div>
+          <span class="shrink-0 rounded border border-slate-300 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-600 dark:border-[#1E293B] dark:text-slate-300">
+            Read-only
+          </span>
+        </div>
+        <textarea
+          id="caddyfile-readonly-view"
+          readonly
+          rows="14"
+          aria-label="Read-only generated Caddyfile preview"
+          class="mt-3 w-full resize-none rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-relaxed text-slate-800 focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-cyan-100"
+          x-bind:value="activeCaddyfileText"
+        ></textarea>
+        <div class="mt-4 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            id="btn-copy-caddyfile"
+            class="rounded-md border border-cyan-500/50 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:text-[#22D3EE]"
+            x-on:click="copyCaddyfile()"
+            x-text="caddyCopied ? 'Copied' : 'Copy'"
+          ></button>
+          <button
+            type="button"
+            id="btn-close-caddyfile"
+            class="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#1E293B] dark:text-slate-300 dark:hover:bg-[#1E293B]"
+            x-on:click="closeCaddyfileModal()"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Worker Active Task Inspector Modal -->
+    <div
+      x-cloak
+      x-show="workerInspectDrawer"
+      id="modal-worker-inspect"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="worker-inspect-title"
+      x-on:click.self="closeWorkerInspect()"
+    >
+      <div class="lp-card w-full max-w-lg rounded-xl p-5 shadow-2xl">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 id="worker-inspect-title" class="text-base font-semibold">
+              Active Worker Tasks
+            </h2>
+            <p class="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              <span x-text="workerInspectDrawer ? workerInspectDrawer.serviceName : ''"></span> ·
+              <span x-text="workerInspectDrawer ? workerInspectDrawer.queue : ''"></span>
+            </p>
+          </div>
+          <button
+            type="button"
+            class="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium dark:border-[#1E293B]"
+            x-on:click="closeWorkerInspect()"
+          >
+            Close
+          </button>
+        </div>
+        <div class="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 dark:divide-[#1E293B] dark:border-[#1E293B]">
+          <template x-for="task in (workerInspectDrawer ? workerInspectDrawer.tasks : [])" x-bind:key="task.id">
+            <div class="flex items-center justify-between gap-3 px-3 py-2 font-mono text-[11px] tabular-nums">
+              <div class="min-w-0">
+                <div class="truncate font-semibold text-slate-800 dark:text-slate-100" x-text="task.name"></div>
+                <div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="task.id + ' · ' + task.runtime"></div>
+              </div>
+              <span
+                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                x-bind:class="task.state.includes('failed')
+                  ? 'bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]'
+                  : (task.state === 'active' ? 'bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]' : 'bg-slate-200 text-slate-600 dark:bg-[#1E293B] dark:text-slate-300')"
+                x-text="task.state"
+              ></span>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <!-- Inline Confirmation Modal: Force Kill (SIGKILL) -->
+    <div
+      x-cloak
+      x-show="sigkillPrompt"
+      id="modal-confirm-sigkill"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sigkill-modal-title"
+    >
+      <div class="lp-card w-full max-w-md rounded-xl p-5 shadow-2xl">
+        <h2 id="sigkill-modal-title" class="text-base font-semibold text-rose-700 dark:text-[#F43F5E]">
+          Confirm SIGKILL on <span x-text="sigkillPrompt ? sigkillPrompt.serviceName : ''"></span>?
+        </h2>
+        <p class="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          This crash-recovery test sends an immediate <span class="font-mono font-semibold">SIGKILL</span> (exit code
+          <span class="font-mono tabular-nums">137</span>), bypassing graceful <span class="font-mono">SIGTERM</span>
+          request draining. In-flight requests may drop immediately.
+        </p>
+        <div class="mt-5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            id="btn-cancel-sigkill"
+            class="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#1E293B] dark:text-slate-300 dark:hover:bg-[#1E293B]"
+            x-on:click="cancelSigkill()"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            id="btn-confirm-sigkill"
+            class="rounded-md bg-[#F43F5E] px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
+            x-on:click="confirmSigkill()"
+          >
+            Confirm SIGKILL
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Inline Confirmation Modal: Database Reset -->
+    <div
+      x-cloak
+      x-show="resetDbPrompt"
+      id="modal-confirm-db-reset"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="db-reset-modal-title"
+    >
+      <div class="lp-card w-full max-w-md rounded-xl p-5 shadow-2xl">
+        <h2 id="db-reset-modal-title" class="text-base font-semibold text-rose-700 dark:text-[#F43F5E]">
+          Reset Database (<span x-text="resetDbPrompt ? resetDbPrompt.serviceName : ''"></span>)?
+        </h2>
+        <p class="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          Warning: this wipes all tables and local data in the active database volume. Take a
+          <span class="font-mono">pg_dump -Fc</span> Snapshot first if you need to restore your current state.
+        </p>
+        <div class="mt-5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            id="btn-cancel-db-reset"
+            class="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#1E293B] dark:text-slate-300 dark:hover:bg-[#1E293B]"
+            x-on:click="cancelDbReset()"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            id="btn-confirm-db-reset"
+            class="rounded-md bg-[#F43F5E] px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
+            x-on:click="confirmDbReset()"
+          >
+            Confirm Reset
+          </button>
+        </div>
       </div>
     </div>
 

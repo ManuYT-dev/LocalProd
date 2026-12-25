@@ -16,7 +16,8 @@ from localprod import __version__
 DEFAULT_HOST: Final[str] = "127.0.0.1"
 DEFAULT_PORT: Final[int] = 8787
 CONTENT_SECURITY_POLICY: Final[str] = (
-    "default-src 'self'; script-src 'self' 'unsafe-eval'; img-src 'self' data:"
+    "default-src 'self'; script-src 'self' 'unsafe-eval'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data:"
 )
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent.parent
 WEBUI_DIR: Final[Path] = REPO_ROOT / "webui"

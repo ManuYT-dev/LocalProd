@@ -104,6 +104,25 @@
         tutorialsOpen: false,
         dismissedTutorials: {},
 
+        logsDrawer: {
+          open: false,
+          serviceId: "",
+          serviceName: "",
+        },
+        shellDrawer: {
+          open: false,
+          serviceId: "",
+          serviceName: "",
+        },
+        caddyfileModalOpen: false,
+        sigkillPrompt: null,
+        resetDbPrompt: null,
+        workerInspectDrawer: null,
+        mailpitChaosByProject: {},
+        dbSnapshotMetaByProject: {},
+        caddyCopied: false,
+        logsCopied: false,
+
         toastMessage: "",
         toastTone: "cyan",
         _toastTimer: null,
@@ -211,6 +230,75 @@
         },
 
         /**
+         * True when the active project runs in folder-less Attach Mode.
+         */
+        get isAttachMode() {
+          return Boolean(this.activeProject && this.activeProject.mode === "attach");
+        },
+
+        /**
+         * Pre-check status severity derived from Docker daemon, Compose, ports, and warnings.
+         * @returns {"ready"|"warn"|"error"}
+         */
+        get precheckStatus() {
+          if (!this.prechecks) {
+            return "warn";
+          }
+          if (!this.prechecks.docker_available || !this.prechecks.compose_available) {
+            return "error";
+          }
+          if (
+            (this.prechecks.port_conflicts && this.prechecks.port_conflicts.length > 0) ||
+            this.prechecks.rootless_port_blocked
+          ) {
+            return "error";
+          }
+          if (this.prechecks.warnings && this.prechecks.warnings.length > 0) {
+            return "warn";
+          }
+          return "ready";
+        },
+
+        /**
+         * Formatted read-only Caddyfile preview text for the active project.
+         * @returns {string}
+         */
+        get activeCaddyfileText() {
+          return (
+            this.caddyfilePreview[this.activeProjectSlug] ||
+            "# No generated Caddyfile available for " + (this.activeProjectSlug || "this project") + "."
+          );
+        },
+
+        /**
+         * Log lines currently visible inside the Logs slide-over drawer.
+         * @returns {string[]}
+         */
+        get activeLogLines() {
+          const projectLogs = this.logsByProject[this.activeProjectSlug] || {};
+          if (!this.logsDrawer.serviceId) {
+            return [];
+          }
+          return projectLogs[this.logsDrawer.serviceId] || [];
+        },
+
+        /**
+         * True when Mailpit dynamic SMTP chaos mode is enabled for the active project.
+         * @returns {boolean}
+         */
+        get activeMailpitChaos() {
+          return Boolean(this.mailpitChaosByProject[this.activeProjectSlug]);
+        },
+
+        /**
+         * Latest mock DB snapshot metadata string for the active project.
+         * @returns {string}
+         */
+        get activeDbSnapshotMeta() {
+          return this.dbSnapshotMetaByProject[this.activeProjectSlug] || "";
+        },
+
+        /**
          * Count of smoke checks with pass, warn, or fail status.
          */
         get smokeSummary() {
@@ -241,6 +329,9 @@
           this.darkMode = !this.darkMode;
           this.applyTheme();
           writeStoredTheme(this.darkMode);
+          if (window.LocalProdTerminal && typeof window.LocalProdTerminal.setTheme === "function") {
+            window.LocalProdTerminal.setTheme(this.darkMode);
+          }
         },
 
         /**
@@ -525,11 +616,590 @@
         },
 
         /**
-         * Close transient popovers on Escape.
+         * Return clamped 0-100 percentage for CPU/RAM progress bars.
+         * @param {number} value
+         * @param {number|null} cap
+         * @returns {number}
+         */
+        usagePct(value, cap) {
+          if (!cap || cap <= 0) {
+            return 0;
+          }
+          return Math.max(0, Math.min(100, Math.round((Number(value || 0) / cap) * 100)));
+        },
+
+        /**
+         * Return whether lifecycle and cgroup controls are disabled for a service row.
+         * @param {object} svc
+         * @returns {boolean}
+         */
+        isLifecycleDisabled(svc) {
+          return Boolean(this.isAttachMode && svc && svc.role === "app");
+        },
+
+        /**
+         * Return Tailwind fill class for a service CPU bar.
+         * @param {object} svc
+         * @returns {string}
+         */
+        cpuBarClass(svc) {
+          if (this.isLifecycleDisabled(svc) || !svc.cpu_cap_pct) {
+            return "bg-slate-400/50 dark:bg-slate-600/60";
+          }
+          if (svc.throttled) {
+            return "bg-[#F59E0B]";
+          }
+          const pct = this.usagePct(svc.cpu_pct, svc.cpu_cap_pct);
+          if (pct >= 90) {
+            return "bg-[#F43F5E]";
+          }
+          if (pct >= 75) {
+            return "bg-[#F59E0B]";
+          }
+          return "bg-[#22D3EE]";
+        },
+
+        /**
+         * Return Tailwind fill class for a service RAM bar.
+         * @param {object} svc
+         * @returns {string}
+         */
+        ramBarClass(svc) {
+          if (this.isLifecycleDisabled(svc) || !svc.ram_cap_mb) {
+            return "bg-slate-400/50 dark:bg-slate-600/60";
+          }
+          if (svc.oom_killed || svc.exit_code === 137) {
+            return "bg-[#F43F5E]";
+          }
+          const pct = this.usagePct(svc.ram_mb, svc.ram_cap_mb);
+          if (pct >= 90) {
+            return "bg-[#F43F5E]";
+          }
+          if (pct >= 80) {
+            return "bg-[#F59E0B]";
+          }
+          return "bg-[#10B981]";
+        },
+
+        /**
+         * Return compact port display string for a service row.
+         * @param {object} svc
+         * @returns {string}
+         */
+        formatServicePort(svc) {
+          if (!svc) {
+            return "—";
+          }
+          if (svc.role === "proxy") {
+            return "80 / 443";
+          }
+          if (svc.port) {
+            return ":" + svc.port;
+          }
+          return "internal";
+        },
+
+        /**
+         * Preview Managed vs. Attach Mode directly on the active project in ?mock=1 mode.
+         */
+        togglePreviewMode() {
+          if (!this.activeProject) {
+            return;
+          }
+          const nextMode = this.activeProject.mode === "attach" ? "managed" : "attach";
+          this.activeProject.mode = nextMode;
+          this.showToast(
+            nextMode === "attach"
+              ? "Previewing Attach Mode — Your App lifecycle & cgroup caps disabled."
+              : "Previewing Managed Mode — full container lifecycle & cgroup caps active.",
+            nextMode === "attach" ? "amber" : "cyan"
+          );
+        },
+
+        /**
+         * Return styling classes for a single log line based on severity tokens.
+         * @param {string} line
+         * @returns {string}
+         */
+        logLineClass(line) {
+          const text = String(line || "");
+          if (text.includes("OOMKilled") || text.includes("137") || text.includes("[ERROR]") || text.includes("ERROR")) {
+            return "text-rose-600 dark:text-[#F43F5E]";
+          }
+          if (text.includes("[WARN]") || text.includes("WARN") || text.includes("throttled")) {
+            return "text-amber-700 dark:text-[#F59E0B]";
+          }
+          if (text.includes("[INFO]") || text.includes("INFO") || text.includes("ready")) {
+            return "text-emerald-700 dark:text-[#10B981]";
+          }
+          return "text-slate-700 dark:text-slate-300";
+        },
+
+        /**
+         * Invoke a single-service action with Attach Mode and inline confirmation guards.
+         * @param {object} svc
+         * @param {string} action
+         */
+        async serviceAction(svc, action) {
+          if (!svc || !this.activeProjectSlug) {
+            return;
+          }
+          if (
+            this.isLifecycleDisabled(svc) &&
+            (action === "start" || action === "stop" || action === "restart" || action === "sigkill")
+          ) {
+            this.showToast(
+              "Disabled in Attach Mode — manage the external host process directly.",
+              "amber"
+            );
+            return;
+          }
+
+          if (action === "sigkill") {
+            this.sigkillPrompt = {
+              serviceId: svc.id,
+              serviceName: svc.name,
+            };
+            return;
+          }
+
+          if (action === "reset") {
+            this.resetDbPrompt = {
+              serviceId: svc.id,
+              serviceName: svc.name,
+            };
+            return;
+          }
+
+          await this._executeServiceAction(svc.id, svc.name, action);
+        },
+
+        /**
+         * Confirm inline SIGKILL crash-recovery modal.
+         */
+        async confirmSigkill() {
+          if (!this.sigkillPrompt) {
+            return;
+          }
+          const prompt = this.sigkillPrompt;
+          this.sigkillPrompt = null;
+          await this._executeServiceAction(prompt.serviceId, prompt.serviceName, "sigkill");
+        },
+
+        /**
+         * Cancel inline SIGKILL confirmation modal.
+         */
+        cancelSigkill() {
+          this.sigkillPrompt = null;
+        },
+
+        /**
+         * Confirm inline Database Reset confirmation modal.
+         */
+        async confirmDbReset() {
+          if (!this.resetDbPrompt) {
+            return;
+          }
+          const prompt = this.resetDbPrompt;
+          this.resetDbPrompt = null;
+          await this._executeServiceAction(prompt.serviceId, prompt.serviceName, "reset");
+        },
+
+        /**
+         * Cancel inline Database Reset confirmation modal.
+         */
+        cancelDbReset() {
+          this.resetDbPrompt = null;
+        },
+
+        /**
+         * Run the confirmed service action via apiClient and sync service rows + logs.
+         * @param {string} serviceId
+         * @param {string} serviceName
+         * @param {string} action
+         */
+        async _executeServiceAction(serviceId, serviceName, action) {
+          try {
+            const res = await window.LocalProdApi.serviceAction(
+              this.activeProjectSlug,
+              serviceId,
+              action
+            );
+            if (res.services) {
+              this.servicesByProject[this.activeProjectSlug] = res.services;
+            }
+            if (res.logs) {
+              if (!this.logsByProject[this.activeProjectSlug]) {
+                this.logsByProject[this.activeProjectSlug] = {};
+              }
+              this.logsByProject[this.activeProjectSlug][serviceId] = res.logs;
+            }
+            if (action === "snapshot") {
+              const stamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+              this.dbSnapshotMetaByProject[this.activeProjectSlug] = "Saved " + stamp + " (pg_dump -Fc)";
+              this.showToast("Snapshot created for " + serviceName + " (pg_dump -Fc).", "emerald");
+            } else if (action === "restore") {
+              this.showToast("Snapshot restored cleanly via pg_restore --clean --if-exists.", "emerald");
+            } else if (action === "reset") {
+              this.showToast("Database wiped and reset for " + this.activeProjectSlug + ".", "amber");
+            } else if (action === "sigkill") {
+              this.showToast("Sent SIGKILL to " + serviceName + " (exit 137 crash test).", "rose");
+            } else if (action === "reload") {
+              this.showToast("Caddyfile reloaded without dropping local CA TLS certs.", "cyan");
+            } else if (action === "start") {
+              this.showToast("Started " + serviceName + ".", "emerald");
+            } else if (action === "stop") {
+              this.showToast("Stopped " + serviceName + ".", "amber");
+            } else if (action === "restart") {
+              this.showToast("Restarted " + serviceName + " cleanly (SIGTERM).", "cyan");
+            }
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
+        /**
+         * Update Toxiproxy network throttling mode (off / 4g / 3g) on Proxy & SSL.
+         * @param {object} svc
+         * @param {string} mode
+         */
+        async setThrottling(svc, mode) {
+          if (!this.activeProjectSlug) {
+            return;
+          }
+          try {
+            const res = await window.LocalProdApi.setProxyThrottling(this.activeProjectSlug, mode);
+            if (res.services) {
+              this.servicesByProject[this.activeProjectSlug] = res.services;
+            }
+            if (res.logs) {
+              if (!this.logsByProject[this.activeProjectSlug]) {
+                this.logsByProject[this.activeProjectSlug] = {};
+              }
+              this.logsByProject[this.activeProjectSlug][svc.id] = res.logs;
+            }
+            if (this.activeProject) {
+              this.activeProject.throttling_mode = res.throttling_mode;
+            }
+            this.showToast(
+              "Network throttling set to " + String(res.throttling_mode).toUpperCase() + " (Toxiproxy).",
+              res.throttling_mode === "off" ? "emerald" : "amber"
+            );
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
+        /**
+         * Toggle opt-in LAN Access on Proxy & SSL (127.0.0.1 loopback vs 0.0.0.0 + sslip.io).
+         * @param {object} svc
+         */
+        async toggleLanAccess(svc) {
+          if (!svc || !this.activeProjectSlug) {
+            return;
+          }
+          const nextState = !svc.lan_access;
+          try {
+            const res = await window.LocalProdApi.setProxyLanAccess(
+              this.activeProjectSlug,
+              nextState
+            );
+            if (res.services) {
+              this.servicesByProject[this.activeProjectSlug] = res.services;
+            }
+            if (res.logs) {
+              if (!this.logsByProject[this.activeProjectSlug]) {
+                this.logsByProject[this.activeProjectSlug] = {};
+              }
+              this.logsByProject[this.activeProjectSlug][svc.id] = res.logs;
+            }
+            if (this.activeProject) {
+              this.activeProject.lan_access = res.lan_access;
+            }
+            this.showToast(
+              res.lan_access
+                ? "LAN Access enabled: binds 0.0.0.0:80/443 (+ sslip.io). Disable on public Wi-Fi."
+                : "LAN Access disabled: safe 127.0.0.1:80/443 loopback bind restored.",
+              res.lan_access ? "amber" : "emerald"
+            );
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
+        /**
+         * Toggle dynamic Mailpit SMTP Chaos mode without restarting the container.
+         * @param {object} svc
+         */
+        async toggleMailpitChaos(svc) {
+          if (!svc || !this.activeProjectSlug) {
+            return;
+          }
+          const nextState = !this.activeMailpitChaos;
+          try {
+            const res = await window.LocalProdApi.toggleMailpitChaos(
+              this.activeProjectSlug,
+              nextState
+            );
+            this.mailpitChaosByProject[this.activeProjectSlug] = Boolean(res.chaos_enabled);
+            if (res.logs) {
+              if (!this.logsByProject[this.activeProjectSlug]) {
+                this.logsByProject[this.activeProjectSlug] = {};
+              }
+              this.logsByProject[this.activeProjectSlug][svc.id] = res.logs;
+            }
+            this.showToast(
+              res.chaos_enabled
+                ? "Mailpit Chaos Mode ON (dynamic PUT /api/v1/chaos, no restart)."
+                : "Mailpit Chaos Mode OFF (normal SMTP capture restored).",
+              res.chaos_enabled ? "amber" : "emerald"
+            );
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
+        /**
+         * Safe offline-friendly handler for Open Site on Proxy & SSL.
+         */
+        openSite() {
+          const domain = this.activeProject ? this.activeProject.domain : "localhost";
+          this.showToast(
+            "Site endpoint: " + domain + " (TLS via localprod_caddy_pki; offline mock preview).",
+            "cyan"
+          );
+        },
+
+        /**
+         * Safe offline-friendly handler for Open Inbox on Mailpit.
+         * @param {object} svc
+         */
+        openInbox(svc) {
+          const port = svc && svc.port ? svc.port : 8025;
+          this.showToast(
+            "Mailpit inbox endpoint: 127.0.0.1:" + port + " (offline mock preview).",
+            "cyan"
+          );
+        },
+
+        /**
+         * Open the mock active Celery/RQ task inspector for the background worker.
+         * @param {object} svc
+         */
+        openWorkerInspect(svc) {
+          this.workerInspectDrawer = {
+            serviceName: svc ? svc.name : "Background Worker",
+            queue: "celery (redis db=0)",
+            tasks: [
+              {
+                id: "tsk-84a2f1",
+                name: "wagtail.images.generate_rendition",
+                state: "active",
+                runtime: "1.42s",
+              },
+              {
+                id: "tsk-91c7d4",
+                name: "blog.notifications.send_digest",
+                state: "reserved",
+                runtime: "0.00s",
+              },
+              {
+                id: "tsk-30e5b8",
+                name: "search.index.refresh_page",
+                state: svc && svc.oom_killed ? "failed (exit 137)" : "scheduled",
+                runtime: svc && svc.oom_killed ? "4.88s" : "0.00s",
+              },
+            ],
+          };
+        },
+
+        /**
+         * Close the worker active task inspector modal.
+         */
+        closeWorkerInspect() {
+          this.workerInspectDrawer = null;
+        },
+
+        /**
+         * Open the right-hand slide-over Logs drawer for a service row.
+         * @param {object} svc
+         */
+        openLogs(svc) {
+          if (!svc) {
+            return;
+          }
+          this.logsCopied = false;
+          this.logsDrawer = {
+            open: true,
+            serviceId: svc.id,
+            serviceName: svc.name,
+          };
+        },
+
+        /**
+         * Switch active service inside the open Logs drawer.
+         * @param {string} serviceId
+         */
+        switchLogsService(serviceId) {
+          const target = this.activeServices.find((item) => item.id === serviceId);
+          if (!target) {
+            return;
+          }
+          this.logsCopied = false;
+          this.logsDrawer = {
+            open: true,
+            serviceId: target.id,
+            serviceName: target.name,
+          };
+        },
+
+        /**
+         * Clear in-memory log lines for the service currently viewed in the Logs drawer.
+         */
+        clearLogs() {
+          if (!this.activeProjectSlug || !this.logsDrawer.serviceId) {
+            return;
+          }
+          if (!this.logsByProject[this.activeProjectSlug]) {
+            this.logsByProject[this.activeProjectSlug] = {};
+          }
+          this.logsByProject[this.activeProjectSlug][this.logsDrawer.serviceId] = [];
+          this.showToast("Cleared displayed log buffer for " + this.logsDrawer.serviceName + ".", "cyan");
+        },
+
+        /**
+         * Copy visible Logs drawer contents to clipboard safely.
+         */
+        async copyLogs() {
+          const text = this.activeLogLines.join("\n");
+          try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+              await navigator.clipboard.writeText(text);
+            }
+          } catch (_err) {
+            // Clipboard may be blocked in headless Chromium; still confirm UI feedback.
+          }
+          this.logsCopied = true;
+          this.showToast("Copied " + this.activeLogLines.length + " log line(s).", "emerald");
+        },
+
+        /**
+         * Close the Logs slide-over drawer.
+         */
+        closeLogs() {
+          this.logsDrawer.open = false;
+        },
+
+        /**
+         * Open the xterm.js Shell drawer and mount LocalProdTerminal after DOM flush.
+         * @param {object} svc
+         */
+        openShell(svc) {
+          const target = svc || this.activeServices.find((item) => item.role === "app") || this.activeServices[0];
+          if (!target) {
+            return;
+          }
+          this.shellDrawer = {
+            open: true,
+            serviceId: target.id,
+            serviceName: target.name,
+          };
+          this.$nextTick(() => {
+            this._mountTerminal();
+          });
+        },
+
+        /**
+         * Mount LocalProdTerminal inside the Shell drawer host element.
+         */
+        _mountTerminal() {
+          const hostEl = document.getElementById("lp-xterm-container");
+          if (!hostEl || !window.LocalProdTerminal) {
+            return;
+          }
+          window.LocalProdTerminal.mount(
+            hostEl,
+            this.activeProjectSlug || "localprod",
+            this.shellDrawer.serviceId || "app",
+            {
+              isDark: this.darkMode,
+              mockMode: this.mockMode,
+            }
+          );
+        },
+
+        /**
+         * Fit the mounted xterm.js terminal to the drawer viewport.
+         */
+        fitShell() {
+          if (window.LocalProdTerminal && typeof window.LocalProdTerminal.fit === "function") {
+            window.LocalProdTerminal.fit();
+            this.showToast("Terminal resized to fit drawer viewport.", "cyan");
+          }
+        },
+
+        /**
+         * Re-mount the xterm.js terminal cleanly.
+         */
+        reconnectShell() {
+          this._mountTerminal();
+          this.showToast("Reconnected shell session for " + this.shellDrawer.serviceId + ".", "cyan");
+        },
+
+        /**
+         * Close the Shell drawer and dispose active xterm.js instance.
+         */
+        closeShell() {
+          this.shellDrawer.open = false;
+          if (window.LocalProdTerminal && typeof window.LocalProdTerminal.dispose === "function") {
+            window.LocalProdTerminal.dispose();
+          }
+        },
+
+        /**
+         * Open the strictly read-only View Generated Caddyfile modal.
+         */
+        openCaddyfileModal() {
+          this.caddyCopied = false;
+          this.caddyfileModalOpen = true;
+        },
+
+        /**
+         * Copy generated read-only Caddyfile preview text.
+         */
+        async copyCaddyfile() {
+          try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+              await navigator.clipboard.writeText(this.activeCaddyfileText);
+            }
+          } catch (_err) {
+            // Ignore clipboard errors in restricted contexts.
+          }
+          this.caddyCopied = true;
+          this.showToast("Copied generated Caddyfile preview.", "emerald");
+        },
+
+        /**
+         * Close the read-only Caddyfile modal.
+         */
+        closeCaddyfileModal() {
+          this.caddyfileModalOpen = false;
+        },
+
+        /**
+         * Close transient popovers, drawers, and modals on Escape.
          */
         handleEscape() {
           this.projectSwitcherOpen = false;
           this.switchPrompt = null;
+          this.sigkillPrompt = null;
+          this.resetDbPrompt = null;
+          this.workerInspectDrawer = null;
+          this.caddyfileModalOpen = false;
+          this.logsDrawer.open = false;
+          if (this.shellDrawer.open) {
+            this.closeShell();
+          }
         },
 
         /**

@@ -304,6 +304,223 @@
         }
       );
     }
+
+    /**
+     * Execute a single-service lifecycle or maintenance action (start, stop, restart, sigkill,
+     * reload, snapshot, restore, reset).
+     * @param {string} slug
+     * @param {string} serviceId
+     * @param {string} action
+     * @returns {Promise<object>}
+     */
+    async serviceAction(slug, serviceId, action) {
+      return this._request(
+        "/api/projects/" +
+          encodeURIComponent(slug) +
+          "/services/" +
+          encodeURIComponent(serviceId) +
+          "/" +
+          encodeURIComponent(action),
+        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+        (state) => {
+          const list = state.services[slug] || [];
+          const svc = list.find((item) => item.id === serviceId);
+          if (!svc) {
+            throw new Error("Unknown service: " + serviceId);
+          }
+
+          if (!state.logs[slug]) {
+            state.logs[slug] = {};
+          }
+          if (!state.logs[slug][serviceId]) {
+            state.logs[slug][serviceId] = [];
+          }
+          const stamp = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+          const logs = state.logs[slug][serviceId];
+
+          if (action === "start") {
+            svc.status = "running";
+            svc.oom_killed = false;
+            svc.exit_code = 0;
+            svc.cpu_pct = svc.role === "app" ? 24.5 : svc.role === "db" ? 6.2 : 1.4;
+            svc.ram_mb = svc.role === "app" ? 418.0 : svc.role === "db" ? 210.0 : 36.0;
+            logs.push(stamp + " [INFO] Service started cleanly.");
+          } else if (action === "stop") {
+            svc.status = "stopped";
+            svc.cpu_pct = 0.0;
+            svc.ram_mb = 0.0;
+            svc.throttled = false;
+            logs.push(stamp + " [INFO] Graceful stop completed (SIGTERM).");
+          } else if (action === "restart") {
+            svc.status = "running";
+            svc.oom_killed = false;
+            svc.exit_code = 0;
+            svc.throttled = false;
+            svc.cpu_pct = svc.role === "app" ? 19.8 : 4.1;
+            svc.ram_mb = svc.role === "app" ? 390.0 : 128.0;
+            logs.push(stamp + " [INFO] Restarted via SIGTERM with stop_grace_period=10s (0 dropped requests).");
+          } else if (action === "sigkill") {
+            svc.status = "error";
+            svc.oom_killed = false;
+            svc.exit_code = 137;
+            svc.cpu_pct = 0.0;
+            svc.ram_mb = 0.0;
+            svc.throttled = false;
+            logs.push(stamp + " [ERROR] Process terminated abruptly by SIGKILL (exit code 137 — crash-recovery test).");
+          } else if (action === "reload") {
+            svc.status = "running";
+            logs.push(stamp + " [INFO] Caddyfile reloaded without dropping local CA TLS certificates.");
+          } else if (action === "snapshot") {
+            logs.push(stamp + " [INFO] pg_dump -Fc snapshot saved cleanly (mock-snapshot.dump).");
+          } else if (action === "restore") {
+            svc.status = "running";
+            logs.push(stamp + " [INFO] pg_terminate_backend + pg_restore --clean --if-exists completed.");
+          } else if (action === "reset") {
+            svc.status = "running";
+            svc.ram_mb = 96.0;
+            logs.push(stamp + " [WARN] Database reset executed; schema wiped and ready for fresh migrations.");
+          }
+
+          return {
+            slug: slug,
+            service: deepClone(svc),
+            services: deepClone(list),
+            logs: deepClone(logs),
+          };
+        }
+      );
+    }
+
+    /**
+     * Update Toxiproxy network throttling mode (off / 4g / 3g) on the proxy service.
+     * @param {string} slug
+     * @param {"off"|"4g"|"3g"} mode
+     * @returns {Promise<object>}
+     */
+    async setProxyThrottling(slug, mode) {
+      const normalized = mode === "3g" || mode === "4g" ? mode : "off";
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/proxy/throttling",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify({ mode: normalized }),
+        },
+        (state) => {
+          const list = state.services[slug] || [];
+          const proxy = list.find((item) => item.role === "proxy");
+          if (proxy) {
+            proxy.throttling_mode = normalized;
+          }
+          const proj = state.projects.find((item) => item.slug === slug);
+          if (proj) {
+            proj.throttling_mode = normalized;
+          }
+          if (!state.logs[slug]) {
+            state.logs[slug] = {};
+          }
+          if (!state.logs[slug].proxy) {
+            state.logs[slug].proxy = [];
+          }
+          const stamp = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+          state.logs[slug].proxy.push(
+            stamp + " [INFO] Toxiproxy network throttling profile set to '" + normalized + "'."
+          );
+          return {
+            slug: slug,
+            throttling_mode: normalized,
+            services: deepClone(list),
+            logs: deepClone(state.logs[slug].proxy),
+          };
+        }
+      );
+    }
+
+    /**
+     * Toggle opt-in LAN Access (127.0.0.1 loopback vs 0.0.0.0 + sslip.io) on the proxy service.
+     * @param {string} slug
+     * @param {boolean} enabled
+     * @returns {Promise<object>}
+     */
+    async setProxyLanAccess(slug, enabled) {
+      const active = Boolean(enabled);
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/proxy/lan-access",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify({ enabled: active }),
+        },
+        (state) => {
+          const list = state.services[slug] || [];
+          const proxy = list.find((item) => item.role === "proxy");
+          if (proxy) {
+            proxy.lan_access = active;
+          }
+          const proj = state.projects.find((item) => item.slug === slug);
+          if (proj) {
+            proj.lan_access = active;
+          }
+          if (!state.logs[slug]) {
+            state.logs[slug] = {};
+          }
+          if (!state.logs[slug].proxy) {
+            state.logs[slug].proxy = [];
+          }
+          const stamp = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+          state.logs[slug].proxy.push(
+            stamp +
+              (active
+                ? " [WARN] LAN Access enabled: binding 0.0.0.0:80/443 with sslip.io route."
+                : " [INFO] LAN Access disabled: restored safe 127.0.0.1:80/443 loopback bind.")
+          );
+          return {
+            slug: slug,
+            lan_access: active,
+            services: deepClone(list),
+            logs: deepClone(state.logs[slug].proxy),
+          };
+        }
+      );
+    }
+
+    /**
+     * Dynamically toggle Mailpit SMTP Chaos mode without restarting the container.
+     * @param {string} slug
+     * @param {boolean} enabled
+     * @returns {Promise<object>}
+     */
+    async toggleMailpitChaos(slug, enabled) {
+      const active = Boolean(enabled);
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/mailpit/chaos",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify({ enabled: active }),
+        },
+        (state) => {
+          if (!state.logs[slug]) {
+            state.logs[slug] = {};
+          }
+          if (!state.logs[slug].mailpit) {
+            state.logs[slug].mailpit = [];
+          }
+          const stamp = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+          state.logs[slug].mailpit.push(
+            stamp +
+              (active
+                ? " [WARN] PUT /api/v1/chaos -> SMTP fault injection ENABLED (no container restart)."
+                : " [INFO] PUT /api/v1/chaos -> SMTP fault injection DISABLED (0% errors).")
+          );
+          return {
+            slug: slug,
+            chaos_enabled: active,
+            logs: deepClone(state.logs[slug].mailpit),
+          };
+        }
+      );
+    }
   }
 
   window.LocalProdApiClient = LocalProdApiClient;
