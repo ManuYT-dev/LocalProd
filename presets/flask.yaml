@@ -1,0 +1,11 @@
+framework: flask
+app_port: 8000
+workers: 2
+health_path: /health
+pre_start_cmd: ""
+start_cmd: gunicorn wsgi:app --bind 0.0.0.0:8000 --workers 2 --timeout 60
+max_upload_mb: 10
+apt_packages: []
+profiles:
+  - postgres
+  - mailpit

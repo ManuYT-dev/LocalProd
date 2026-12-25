@@ -14,6 +14,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from localprod import __version__
 from localprod.api.prechecks import run_prechecks
+from localprod.api.routes.detect import router as detect_router
 from localprod.api.routes.projects import router as projects_router
 from localprod.api.security import (
     CSRF_COOKIE_NAME,
@@ -200,6 +201,7 @@ def create_app(
         return WsTicketResponse(**issued)
 
     fastapi_app.include_router(projects_router)
+    fastapi_app.include_router(detect_router)
     fastapi_app.add_middleware(SecurityHeadersMiddleware, csp_policy=CONTENT_SECURITY_POLICY)
     fastapi_app.add_middleware(HostAllowlistMiddleware, allowed_hosts=hosts)
     return fastapi_app
