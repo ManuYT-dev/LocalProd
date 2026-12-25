@@ -1170,30 +1170,772 @@
           </section>
 
           <!-- 7. Settings & Env -->
-          <section x-show="activeTab === 'settings'" x-cloak class="space-y-4">
-            <div class="lp-card rounded-xl p-4" x-show="activeProject">
-              <div class="mb-3 flex items-center justify-between">
-                <h2 class="text-sm font-semibold">Environment &amp; Secret-Split Preview</h2>
-                <span class="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                  Secrets isolated in .env.secrets (0600)
-                </span>
-              </div>
-              <div class="space-y-2">
-                <template x-for="env in (activeProject ? activeProject.env_vars : [])" x-bind:key="env.key">
-                  <div class="flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs tabular-nums dark:border-[#1E293B]">
-                    <span class="font-semibold" x-text="env.key"></span>
-                    <div class="flex items-center gap-2">
-                      <span class="text-slate-500 dark:text-slate-400" x-text="env.is_secret ? env.masked_value : env.value"></span>
-                      <span
-                        class="rounded px-1.5 py-0.5 text-[10px]"
-                        x-bind:class="env.is_secret ? 'bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]' : 'bg-slate-100 text-slate-600 dark:bg-[#0B0F17] dark:text-slate-400'"
-                        x-text="env.storage_target"
-                      ></span>
+          <section x-show="activeTab === 'settings'" x-cloak id="view-settings" class="space-y-4">
+            <template x-if="activeProject">
+              <div class="space-y-4">
+                <!-- Card 1: Connection Mode (Managed vs. Attach) -->
+                <div class="lp-card rounded-xl p-4" id="settings-connection-card">
+                  <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-[#1E293B]">
+                    <div>
+                      <h2 class="text-sm font-semibold">Connection Mode &amp; Target</h2>
+                      <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        Choose Managed Mode (container build + cgroup limits) or folder-less Attach Mode (already-running local port).
+                      </p>
+                    </div>
+                    <div
+                      class="inline-flex shrink-0 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                      role="group"
+                      aria-label="Connection Mode"
+                    >
+                      <button
+                        type="button"
+                        id="btn-mode-managed"
+                        class="rounded-md px-2.5 py-1 text-[11px] font-semibold transition"
+                        x-bind:class="activeProject.mode === 'managed'
+                          ? 'bg-cyan-500/20 text-cyan-800 dark:bg-[#22D3EE]/20 dark:text-[#22D3EE]'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'"
+                        x-on:click="setConnectionMode('managed')"
+                      >
+                        Managed Mode
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-mode-attach"
+                        class="rounded-md px-2.5 py-1 text-[11px] font-semibold transition"
+                        x-bind:class="activeProject.mode === 'attach'
+                          ? 'bg-[#F59E0B]/20 text-amber-800 dark:text-[#F59E0B]'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'"
+                        x-on:click="setConnectionMode('attach')"
+                      >
+                        Attach Mode
+                      </button>
                     </div>
                   </div>
-                </template>
+
+                  <!-- Managed Mode Fields -->
+                  <div x-show="activeProject.mode === 'managed'" class="mt-3 space-y-3">
+                    <div class="grid grid-cols-1 gap-3 md:grid-cols-12">
+                      <div class="md:col-span-7">
+                        <label for="input-project-path" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Project Folder Path
+                        </label>
+                        <div class="mt-1 flex gap-1.5">
+                          <input
+                            id="input-project-path"
+                            type="text"
+                            class="h-8 min-w-0 flex-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 font-mono text-xs text-slate-900 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100"
+                            x-bind:value="activeProject.path || ''"
+                            x-on:change="updateProjectField('path', $event.target.value)"
+                            placeholder="/path/to/your-app"
+                          />
+                          <button
+                            type="button"
+                            id="btn-browse-folder"
+                            class="h-8 shrink-0 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:border-[#22D3EE]/70 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                            x-on:click="browseProjectFolder()"
+                          >
+                            Browse...
+                          </button>
+                        </div>
+                        <p class="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                          Source code stays in place; canonical config lives in <span class="font-mono">.localprod/project.yaml</span>.
+                        </p>
+                      </div>
+                      <div class="md:col-span-5">
+                        <span class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Detected Stack
+                        </span>
+                        <div class="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                          <span class="rounded border border-[#22D3EE]/40 bg-[#22D3EE]/10 px-2 py-0.5 font-semibold text-cyan-800 dark:text-[#22D3EE]" x-text="activeProject.framework"></span>
+                          <span class="rounded border border-slate-300 bg-slate-100 px-2 py-0.5 text-slate-700 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300" x-text="activeProject.packager"></span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 gap-3 md:grid-cols-12">
+                      <div class="md:col-span-5">
+                        <label for="input-fake-domain" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Fake Domain (<span class="font-mono">.internal</span> / <span class="font-mono">.test</span>)
+                        </label>
+                        <input
+                          id="input-fake-domain"
+                          type="text"
+                          class="mt-1 h-8 w-full rounded-md border bg-slate-50 px-2.5 font-mono text-xs text-slate-900 focus:outline-none dark:bg-[#0B0F17] dark:text-slate-100"
+                          x-bind:class="settingsDomainError ? 'border-[#F43F5E]' : 'border-slate-300 focus:border-[#22D3EE] dark:border-[#1E293B]'"
+                          x-bind:value="settingsDomainDraft"
+                          x-on:input="updateFakeDomain($event.target.value)"
+                          placeholder="app.internal"
+                        />
+                        <p x-show="settingsDomainError" id="domain-validation-error" class="mt-1 text-[10px] font-medium text-rose-700 dark:text-[#F43F5E]" x-text="settingsDomainError"></p>
+                        <p x-show="!settingsDomainError" class="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                          Avoids <span class="font-mono">.local</span> mDNS conflicts. Backed by <span class="font-mono">localprod_caddy_pki</span>.
+                        </p>
+                      </div>
+                      <div class="md:col-span-3">
+                        <label for="input-health-path" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Healthcheck Path
+                        </label>
+                        <input
+                          id="input-health-path"
+                          type="text"
+                          class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 font-mono text-xs text-slate-900 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100"
+                          x-bind:value="activeProject.health_path"
+                          x-on:change="updateProjectField('health_path', $event.target.value)"
+                          placeholder="/health"
+                        />
+                      </div>
+                      <div class="md:col-span-2">
+                        <label for="input-app-port-managed" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          App Port
+                        </label>
+                        <input
+                          id="input-app-port-managed"
+                          type="number"
+                          min="1"
+                          max="65535"
+                          class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs text-slate-900 tabular-nums focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100"
+                          x-bind:value="activeProject.app_port"
+                          x-on:change="updateProjectField('app_port', $event.target.value)"
+                        />
+                      </div>
+                      <div class="md:col-span-2">
+                        <label for="input-workers" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Workers
+                        </label>
+                        <input
+                          id="input-workers"
+                          type="number"
+                          min="1"
+                          max="128"
+                          class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs text-slate-900 tabular-nums focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100"
+                          x-bind:value="activeProject.workers"
+                          x-on:change="updateProjectField('workers', $event.target.value)"
+                        />
+                      </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <div>
+                        <label for="input-pre-start-cmd" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          PRE_START_CMD
+                        </label>
+                        <input
+                          id="input-pre-start-cmd"
+                          type="text"
+                          class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 font-mono text-[11px] text-slate-900 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100"
+                          x-bind:value="activeProject.pre_start_cmd"
+                          x-on:change="updateProjectField('pre_start_cmd', $event.target.value)"
+                          placeholder="python manage.py migrate --noinput"
+                        />
+                      </div>
+                      <div>
+                        <label for="input-start-cmd" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          START_CMD
+                        </label>
+                        <input
+                          id="input-start-cmd"
+                          type="text"
+                          class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 font-mono text-[11px] text-slate-900 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100"
+                          x-bind:value="activeProject.start_cmd"
+                          x-on:change="updateProjectField('start_cmd', $event.target.value)"
+                          placeholder="gunicorn app.wsgi:application --bind 0.0.0.0:8000"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Attach Mode Fields -->
+                  <div x-show="activeProject.mode === 'attach'" class="mt-3 space-y-3">
+                    <div class="rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3 text-xs text-amber-900 dark:text-amber-200">
+                      <p class="font-semibold">Attach Mode Active — Zero Container Build</p>
+                      <p class="mt-1 text-[11px] leading-relaxed">
+                        LocalProd proxies directly to your already-running host process via
+                        <span class="font-mono font-semibold">host.docker.internal:host-gateway</span>.
+                        Docker build (<span class="font-mono">Dockerfile</span> / <span class="font-mono">apt</span>) and cgroup resource limits are disabled in Attach Mode.
+                      </p>
+                    </div>
+                    <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      <div>
+                        <label for="input-attach-port" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Target Local Port (<span class="font-mono">127.0.0.1</span>)
+                        </label>
+                        <input
+                          id="input-attach-port"
+                          type="number"
+                          min="1"
+                          max="65535"
+                          class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 font-mono text-xs text-slate-900 tabular-nums focus:border-[#F59E0B] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100"
+                          x-bind:value="activeProject.app_port"
+                          x-on:change="updateProjectField('app_port', $event.target.value)"
+                        />
+                      </div>
+                      <div class="md:col-span-2">
+                        <label for="input-attach-domain" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Fake Domain (<span class="font-mono">.internal</span> / <span class="font-mono">.test</span>)
+                        </label>
+                        <input
+                          id="input-attach-domain"
+                          type="text"
+                          class="mt-1 h-8 w-full rounded-md border bg-slate-50 px-2.5 font-mono text-xs text-slate-900 focus:outline-none dark:bg-[#0B0F17] dark:text-slate-100"
+                          x-bind:class="settingsDomainError ? 'border-[#F43F5E]' : 'border-slate-300 focus:border-[#22D3EE] dark:border-[#1E293B]'"
+                          x-bind:value="settingsDomainDraft"
+                          x-on:input="updateFakeDomain($event.target.value)"
+                        />
+                        <p x-show="settingsDomainError" class="mt-1 text-[10px] font-medium text-rose-700 dark:text-[#F43F5E]" x-text="settingsDomainError"></p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Card 2: Build, Custom Dockerfile, apt & Max Upload Size -->
+                <div class="lp-card rounded-xl p-4" id="settings-build-card">
+                  <h2 class="text-sm font-semibold">Build, Custom Dockerfile &amp; Proxy Limits</h2>
+                  <div class="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <!-- Custom Dockerfile + Extra apt packages -->
+                    <div
+                      class="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-[#1E293B]"
+                      x-bind:class="isAttachMode ? 'opacity-50' : ''"
+                      x-bind:title="isAttachMode ? 'Disabled in Attach Mode — no container image is built' : ''"
+                    >
+                      <div class="flex items-start justify-between gap-2">
+                        <div>
+                          <div class="flex items-center gap-1.5 text-xs font-semibold">
+                            <span>Custom Dockerfile</span>
+                            <span
+                              class="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase"
+                              x-bind:class="activeProject.custom_dockerfile ? 'bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]' : 'bg-slate-200 text-slate-600 dark:bg-[#1E293B] dark:text-slate-400'"
+                              x-text="activeProject.custom_dockerfile ? 'Detected' : 'None detected'"
+                            ></span>
+                          </div>
+                          <p class="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            Toggle between repository <span class="font-mono">Dockerfile</span> and LocalProd generic builder.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          id="btn-toggle-custom-dockerfile"
+                          role="switch"
+                          x-bind:aria-checked="activeProject.use_custom_dockerfile.toString()"
+                          x-bind:disabled="isAttachMode"
+                          class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:cursor-not-allowed"
+                          x-bind:class="activeProject.use_custom_dockerfile
+                            ? 'border-[#22D3EE] bg-[#22D3EE]/30'
+                            : 'border-slate-300 bg-slate-200 dark:border-[#1E293B] dark:bg-[#0B0F17]'"
+                          x-on:click="setUseCustomDockerfile(!activeProject.use_custom_dockerfile)"
+                        >
+                          <span
+                            class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform dark:bg-slate-200"
+                            x-bind:class="activeProject.use_custom_dockerfile ? 'translate-x-4 bg-[#22D3EE]' : 'translate-x-0.5'"
+                          ></span>
+                        </button>
+                      </div>
+
+                      <div class="border-t border-slate-200 pt-2.5 dark:border-[#1E293B]">
+                        <label for="input-apt-packages" class="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Extra System Packages (<span class="font-mono">apt</span>)
+                        </label>
+                        <div class="mt-1 flex gap-1.5">
+                          <input
+                            id="input-apt-packages"
+                            type="text"
+                            x-bind:disabled="isAttachMode"
+                            class="h-8 min-w-0 flex-1 rounded-md border bg-slate-50 px-2 font-mono text-[11px] text-slate-900 focus:outline-none disabled:cursor-not-allowed dark:bg-[#0B0F17] dark:text-slate-100"
+                            x-bind:class="settingsAptError ? 'border-[#F43F5E]' : 'border-slate-300 focus:border-[#22D3EE] dark:border-[#1E293B]'"
+                            x-bind:value="settingsAptInput"
+                            x-on:input="validateAptDraft($event.target.value)"
+                            x-on:keydown.enter.prevent="addAptPackages()"
+                            placeholder="ffmpeg libcairo2"
+                          />
+                          <button
+                            type="button"
+                            id="btn-add-apt"
+                            x-bind:disabled="isAttachMode"
+                            class="h-8 shrink-0 rounded-md border border-[#22D3EE]/50 bg-[#22D3EE]/10 px-2.5 text-[11px] font-semibold text-cyan-800 hover:bg-[#22D3EE]/20 disabled:cursor-not-allowed dark:text-[#22D3EE]"
+                            x-on:click="addAptPackages()"
+                          >
+                            Add
+                          </button>
+                        </div>
+                        <p
+                          x-show="settingsAptError"
+                          id="apt-validation-error"
+                          class="mt-1 text-[10px] font-medium text-rose-700 dark:text-[#F43F5E]"
+                          x-text="settingsAptError"
+                        ></p>
+                        <p x-show="!settingsAptError" class="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                          Validated against <span class="font-mono">^[a-z0-9][a-z0-9+.-]*$</span> before Dockerfile.prod render.
+                        </p>
+                        <div class="mt-2 flex flex-wrap gap-1.5">
+                          <template x-for="pkg in activeProject.apt_packages" x-bind:key="pkg">
+                            <span class="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300">
+                              <span x-text="pkg"></span>
+                              <button
+                                type="button"
+                                x-bind:disabled="isAttachMode"
+                                class="text-slate-400 hover:text-[#F43F5E] disabled:cursor-not-allowed"
+                                x-bind:aria-label="'Remove apt package ' + pkg"
+                                x-on:click="removeAptPackage(pkg)"
+                              >
+                                &times;
+                              </button>
+                            </span>
+                          </template>
+                          <span x-show="!activeProject.apt_packages || activeProject.apt_packages.length === 0" class="text-[10px] text-slate-400">
+                            No extra apt packages configured.
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Max Upload Size (Caddy block syntax) -->
+                    <div class="flex flex-col justify-between space-y-3 rounded-lg border border-slate-200 p-3 dark:border-[#1E293B]">
+                      <div>
+                        <div class="text-xs font-semibold">Max Upload Size</div>
+                        <p class="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                          Applies in both Managed &amp; Attach Mode via Caddy block-form syntax (avoids issue #8507).
+                        </p>
+                        <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+                          <template x-for="size in [10, 50, 100]" x-bind:key="size">
+                            <button
+                              type="button"
+                              x-bind:id="'btn-upload-' + size"
+                              class="h-7 rounded-md border px-2.5 font-mono text-[11px] font-semibold tabular-nums transition"
+                              x-bind:class="Number(activeProject.max_upload_mb) === size
+                                ? 'border-[#22D3EE] bg-[#22D3EE]/15 text-cyan-800 dark:text-[#22D3EE]'
+                                : 'border-slate-300 bg-white text-slate-700 hover:border-[#22D3EE]/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300'"
+                              x-on:click="setMaxUploadMb(size)"
+                              x-text="size + 'MB'"
+                            ></button>
+                          </template>
+                          <div class="flex items-center gap-1">
+                            <input
+                              id="input-upload-custom"
+                              type="number"
+                              min="1"
+                              max="4096"
+                              aria-label="Custom max upload size in MB"
+                              class="h-7 w-20 rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-[11px] tabular-nums focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                              x-bind:value="settingsCustomUploadMb"
+                              x-on:change="setMaxUploadMb($event.target.value)"
+                            />
+                            <span class="font-mono text-[10px] text-slate-500">MB</span>
+                          </div>
+                        </div>
+                      </div>
+                      <pre class="rounded-md border border-slate-200 bg-slate-50 p-2 font-mono text-[10px] leading-relaxed text-slate-700 tabular-nums dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-cyan-200" x-text="'request_body {\n    max_size ' + activeProject.max_upload_mb + 'MB\n}'"></pre>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Card 3: Resource Presets, CPU % <-> vCPU Converter & VM-Aware Headroom -->
+                <div
+                  class="lp-card rounded-xl p-4"
+                  id="settings-resources-card"
+                  x-bind:title="isAttachMode ? 'Resource limits are disabled in Attach Mode — manage host process limits directly.' : ''"
+                >
+                  <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3 dark:border-[#1E293B]">
+                    <div>
+                      <h2 class="text-sm font-semibold">Resource Presets &amp; Cgroup Limits</h2>
+                      <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        Simulate low-cost VPS constraints. Selecting <span class="font-mono font-semibold">Unlimited</span> conditionally omits limit keys from Compose YAML.
+                      </p>
+                    </div>
+                    <span
+                      x-show="isAttachMode"
+                      class="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-800 dark:text-[#F59E0B]"
+                    >
+                      Disabled in Attach Mode
+                    </span>
+                  </div>
+
+                  <div class="mt-3 space-y-4" x-bind:class="isAttachMode ? 'opacity-50' : ''">
+                    <!-- Preset Buttons -->
+                    <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
+                      <template x-for="preset in resourcePresets" x-bind:key="preset.id">
+                        <button
+                          type="button"
+                          x-bind:id="'btn-preset-' + preset.id"
+                          x-bind:disabled="isAttachMode"
+                          class="flex flex-col items-start rounded-lg border px-2.5 py-2 text-left transition disabled:cursor-not-allowed"
+                          x-bind:class="activeProject.resources.preset === preset.id && !isAttachMode
+                            ? (preset.id === 'unlimited'
+                              ? 'border-[#F59E0B] bg-[#F59E0B]/10 text-amber-800 dark:text-[#F59E0B]'
+                              : 'border-[#22D3EE] bg-[#22D3EE]/10 text-cyan-800 dark:text-[#22D3EE]')
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-[#22D3EE]/50 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300'"
+                          x-on:click="selectResourcePreset(preset.id)"
+                        >
+                          <span class="text-xs font-semibold" x-text="preset.label"></span>
+                          <span class="mt-0.5 font-mono text-[10px] opacity-80 tabular-nums" x-text="preset.spec"></span>
+                        </button>
+                      </template>
+                    </div>
+
+                    <!-- Unlimited Notice -->
+                    <div
+                      x-show="!isAttachMode && activeProject.resources.preset === 'unlimited'"
+                      id="unlimited-omission-note"
+                      class="rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200"
+                    >
+                      <span class="font-semibold">Unlimited selected:</span> <span class="font-mono">cpus</span>, <span class="font-mono">memory</span>, and <span class="font-mono">pids_limit</span> keys are conditionally omitted from <span class="font-mono">docker-compose.yml</span> (never <span class="font-mono">0</span> or <span class="font-mono">null</span>).
+                    </div>
+
+                    <!-- CPU % <-> vCPU Converter & RAM + Swap-Lock -->
+                    <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <!-- CPU Converter -->
+                      <div class="rounded-lg border border-slate-200 p-3 dark:border-[#1E293B]">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-xs font-semibold">CPU Limit (vCPU &harr; %)</span>
+                          <div class="inline-flex rounded border border-slate-200 bg-slate-100 p-0.5 font-mono text-[10px] dark:border-[#1E293B] dark:bg-[#0B0F17]">
+                            <button
+                              type="button"
+                              id="btn-cpu-unit-vcpu"
+                              x-bind:disabled="isAttachMode"
+                              class="rounded px-1.5 py-0.5 font-semibold disabled:cursor-not-allowed"
+                              x-bind:class="cpuUnit === 'vcpu' ? 'bg-[#22D3EE]/20 text-cyan-800 dark:text-[#22D3EE]' : 'text-slate-500'"
+                              x-on:click="cpuUnit = 'vcpu'"
+                            >
+                              vCPU
+                            </button>
+                            <button
+                              type="button"
+                              id="btn-cpu-unit-pct"
+                              x-bind:disabled="isAttachMode"
+                              class="rounded px-1.5 py-0.5 font-semibold disabled:cursor-not-allowed"
+                              x-bind:class="cpuUnit === 'pct' ? 'bg-[#22D3EE]/20 text-cyan-800 dark:text-[#22D3EE]' : 'text-slate-500'"
+                              x-on:click="cpuUnit = 'pct'"
+                            >
+                              CPU %
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="mt-2.5">
+                          <input
+                            id="slider-cpu"
+                            type="range"
+                            min="0.1"
+                            max="8"
+                            step="0.1"
+                            aria-label="CPU limit slider"
+                            x-bind:disabled="isAttachMode"
+                            class="w-full accent-[#22D3EE] disabled:cursor-not-allowed"
+                            x-bind:value="cpuVcpuValue || 1.0"
+                            x-on:input="setCpuVcpu($event.target.value)"
+                          />
+                        </div>
+
+                        <div class="mt-2 grid grid-cols-2 gap-2 font-mono tabular-nums">
+                          <div>
+                            <label for="input-cpu-vcpu" class="block text-[10px] text-slate-500 dark:text-slate-400">
+                              vCPU cores
+                            </label>
+                            <input
+                              id="input-cpu-vcpu"
+                              type="number"
+                              min="0.1"
+                              max="16"
+                              step="0.1"
+                              x-bind:disabled="isAttachMode"
+                              class="mt-0.5 h-8 w-full rounded-md border bg-slate-50 px-2 text-xs focus:outline-none disabled:cursor-not-allowed dark:bg-[#0B0F17]"
+                              x-bind:class="cpuUnit === 'vcpu' ? 'border-[#22D3EE]/70' : 'border-slate-300 dark:border-[#1E293B]'"
+                              x-bind:value="activeProject.resources.cpus !== null ? cpuVcpuValue : ''"
+                              placeholder="Unlimited"
+                              x-on:input="setCpuVcpu($event.target.value)"
+                            />
+                          </div>
+                          <div>
+                            <label for="input-cpu-pct" class="block text-[10px] text-slate-500 dark:text-slate-400">
+                              CPU % (100% = 1 core)
+                            </label>
+                            <input
+                              id="input-cpu-pct"
+                              type="number"
+                              min="10"
+                              max="1600"
+                              step="10"
+                              x-bind:disabled="isAttachMode"
+                              class="mt-0.5 h-8 w-full rounded-md border bg-slate-50 px-2 text-xs focus:outline-none disabled:cursor-not-allowed dark:bg-[#0B0F17]"
+                              x-bind:class="cpuUnit === 'pct' ? 'border-[#22D3EE]/70' : 'border-slate-300 dark:border-[#1E293B]'"
+                              x-bind:value="activeProject.resources.cpus !== null ? cpuPctValue : ''"
+                              placeholder="Unlimited"
+                              x-on:input="setCpuPct($event.target.value)"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <!-- RAM + Swap-Lock -->
+                      <div class="rounded-lg border border-slate-200 p-3 dark:border-[#1E293B]">
+                        <div class="flex items-center justify-between gap-2">
+                          <label for="input-ram-mb" class="text-xs font-semibold">Memory Limit (RAM MiB)</label>
+                          <span class="font-mono text-xs font-semibold tabular-nums text-cyan-700 dark:text-[#22D3EE]" x-text="activeProject.resources.memory_mb !== null ? activeProject.resources.memory_mb + ' MB' : 'Unlimited'"></span>
+                        </div>
+
+                        <div class="mt-2.5">
+                          <input
+                            id="slider-ram-mb"
+                            type="range"
+                            min="128"
+                            step="128"
+                            aria-label="RAM limit slider in MB"
+                            x-bind:max="ramSliderMaxMb"
+                            x-bind:disabled="isAttachMode"
+                            class="w-full accent-[#22D3EE] disabled:cursor-not-allowed"
+                            x-bind:value="activeProject.resources.memory_mb !== null ? activeProject.resources.memory_mb : 2048"
+                            x-on:input="setMemoryMb($event.target.value)"
+                          />
+                        </div>
+
+                        <div class="mt-2 flex items-center gap-2">
+                          <input
+                            id="input-ram-mb"
+                            type="number"
+                            min="128"
+                            max="65536"
+                            step="64"
+                            x-bind:disabled="isAttachMode"
+                            class="h-8 w-28 rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs tabular-nums focus:border-[#22D3EE] focus:outline-none disabled:cursor-not-allowed dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                            x-bind:value="activeProject.resources.memory_mb !== null ? activeProject.resources.memory_mb : ''"
+                            placeholder="Unlimited"
+                            x-on:input="setMemoryMb($event.target.value)"
+                          />
+                          <button
+                            type="button"
+                            id="btn-swap-lock-toggle"
+                            role="switch"
+                            x-bind:aria-checked="Boolean(activeProject.resources.swap_lock).toString()"
+                            x-bind:disabled="isAttachMode || activeProject.resources.memory_mb === null"
+                            class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50"
+                            x-bind:class="activeProject.resources.swap_lock
+                              ? 'border-[#10B981]/50 bg-[#10B981]/10 text-emerald-800 dark:text-[#10B981]'
+                              : 'border-slate-300 bg-white text-slate-600 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-400'"
+                            title="Emits matching service-root mem_limit and memswap_limit so OOM 137 triggers accurately."
+                            x-on:click="toggleSwapLock()"
+                          >
+                            <span>Swap-Lock:</span>
+                            <span class="font-mono" x-text="activeProject.resources.swap_lock ? 'ON' : 'OFF'"></span>
+                          </button>
+                        </div>
+                        <p class="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                          Emits paired service-root <span class="font-mono">mem_limit</span> + <span class="font-mono">memswap_limit</span> (never inside <span class="font-mono">deploy</span>).
+                        </p>
+                      </div>
+                    </div>
+
+                    <!-- VM-Aware Host Headroom Bar & Alert -->
+                    <div
+                      id="headroom-panel"
+                      class="rounded-lg border p-3"
+                      x-bind:class="{
+                        'border-slate-200 bg-slate-50 dark:border-[#1E293B] dark:bg-[#0B0F17]': headroomLevel === 'disabled' || headroomLevel === 'unlimited',
+                        'border-[#10B981]/40 bg-[#10B981]/10': headroomLevel === 'ok',
+                        'border-[#F59E0B]/50 bg-[#F59E0B]/10': headroomLevel === 'warn',
+                        'border-[#F43F5E]/50 bg-[#F43F5E]/10': headroomLevel === 'critical'
+                      }"
+                    >
+                      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div class="font-semibold">
+                          VM-Aware Headroom
+                          <span
+                            class="ml-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tabular-nums"
+                            x-bind:class="{
+                              'bg-slate-200 text-slate-600 dark:bg-[#1E293B] dark:text-slate-300': headroomLevel === 'disabled' || headroomLevel === 'unlimited',
+                              'bg-[#10B981]/20 text-emerald-800 dark:text-[#10B981]': headroomLevel === 'ok',
+                              'bg-[#F59E0B]/20 text-amber-800 dark:text-[#F59E0B]': headroomLevel === 'warn',
+                              'bg-[#F43F5E]/20 text-rose-800 dark:text-[#F43F5E]': headroomLevel === 'critical'
+                            }"
+                            x-text="headroomPct !== null ? headroomPct.toFixed(1) + '%' : headroomLevel"
+                          ></span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums" x-show="prechecks">
+                          <span
+                            x-bind:class="headroomConstraintLabel === 'Host RAM' ? 'font-bold text-cyan-700 dark:text-[#22D3EE]' : 'text-slate-500 dark:text-slate-400'"
+                            x-text="'Host RAM: ' + (prechecks ? prechecks.host_ram_mb : 0) + ' MB'"
+                          ></span>
+                          <span class="text-slate-400">&middot;</span>
+                          <span
+                            x-bind:class="headroomConstraintLabel === 'Docker VM RAM' ? 'font-bold text-cyan-700 dark:text-[#22D3EE]' : 'text-slate-500 dark:text-slate-400'"
+                            x-text="'Docker VM RAM: ' + (prechecks ? prechecks.docker_vm_ram_mb : 0) + ' MB'"
+                          ></span>
+                          <span class="rounded bg-black/5 px-1.5 py-0.5 text-[10px] dark:bg-white/10" x-text="'Cap: ' + effectiveRamMb + ' MB'"></span>
+                        </div>
+                      </div>
+                      <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-[#1E293B]">
+                        <div
+                          id="headroom-bar-fill"
+                          class="h-full rounded-full transition-all duration-150"
+                          x-bind:class="{
+                            'bg-slate-400 dark:bg-slate-600': headroomLevel === 'disabled' || headroomLevel === 'unlimited',
+                            'bg-[#10B981]': headroomLevel === 'ok',
+                            'bg-[#F59E0B]': headroomLevel === 'warn',
+                            'bg-[#F43F5E]': headroomLevel === 'critical'
+                          }"
+                          x-bind:style="'width: ' + (headroomPct !== null ? Math.min(100, Math.max(0, headroomPct)) : 0) + '%'"
+                        ></div>
+                      </div>
+                      <p
+                        id="headroom-status-message"
+                        class="mt-1.5 text-[11px] font-medium"
+                        x-bind:class="{
+                          'text-slate-600 dark:text-slate-300': headroomLevel === 'disabled' || headroomLevel === 'unlimited',
+                          'text-emerald-800 dark:text-[#10B981]': headroomLevel === 'ok',
+                          'text-amber-800 dark:text-[#F59E0B]': headroomLevel === 'warn',
+                          'text-rose-800 dark:text-[#F43F5E]': headroomLevel === 'critical'
+                        }"
+                        x-text="headroomMessage"
+                      ></p>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Card 4: Env Var & Secret-Split Manager -->
+                <div class="lp-card rounded-xl p-4" id="settings-env-card">
+                  <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3 dark:border-[#1E293B]">
+                    <div>
+                      <h2 class="text-sm font-semibold">Environment &amp; Secret-Split Manager</h2>
+                      <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        Non-secrets save to committed <span class="font-mono">.localprod/project.yaml</span>; Secret-flagged rows stay masked and isolated in git-ignored <span class="font-mono">.env.secrets</span> (<span class="font-mono">0600</span>).
+                      </p>
+                    </div>
+                    <span class="rounded border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700 tabular-nums dark:text-[#F43F5E]">
+                      Secrets masked by default
+                    </span>
+                  </div>
+
+                  <!-- Compact Responsive Table -->
+                  <div class="mt-3 overflow-x-auto rounded-lg border border-slate-200 dark:border-[#1E293B]">
+                    <table class="w-full min-w-[600px] border-collapse text-left text-xs">
+                      <thead class="border-b border-slate-200 bg-slate-50 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-400">
+                        <tr>
+                          <th class="px-3 py-2">Key</th>
+                          <th class="px-3 py-2">Value</th>
+                          <th class="px-3 py-2">Secret</th>
+                          <th class="px-3 py-2">Storage Target</th>
+                          <th class="px-3 py-2 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-200 dark:divide-[#1E293B]">
+                        <template x-for="env in activeProject.env_vars" x-bind:key="env.key">
+                          <tr class="transition hover:bg-slate-50/70 dark:hover:bg-[#172033]/40" x-bind:data-env-row="env.key">
+                            <td class="px-3 py-2 font-mono text-[11px] font-semibold text-slate-900 dark:text-slate-100" x-text="env.key"></td>
+                            <td class="max-w-[200px] px-3 py-2 font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-300">
+                              <span class="block truncate" x-bind:title="env.is_secret && !isSecretRevealed(env.key) ? 'Masked secret value' : displayEnvValue(env)" x-text="displayEnvValue(env)"></span>
+                            </td>
+                            <td class="px-3 py-2">
+                              <button
+                                type="button"
+                                role="switch"
+                                x-bind:aria-checked="env.is_secret.toString()"
+                                x-bind:aria-label="'Toggle secret flag for ' + env.key"
+                                class="rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition"
+                                x-bind:class="env.is_secret
+                                  ? 'border-[#F43F5E]/50 bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]'
+                                  : 'border-slate-300 bg-white text-slate-600 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-400'"
+                                x-on:click="toggleEnvRowSecret(env)"
+                                x-text="env.is_secret ? 'Secret' : 'Plain'"
+                              ></button>
+                            </td>
+                            <td class="px-3 py-2">
+                              <span
+                                class="inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                                x-bind:class="env.storage_target === '.env.secrets'
+                                  ? 'border border-[#F59E0B]/40 bg-[#F59E0B]/15 text-amber-800 dark:text-[#F59E0B]'
+                                  : 'border border-[#22D3EE]/30 bg-[#22D3EE]/10 text-cyan-800 dark:text-[#22D3EE]'"
+                                x-text="env.storage_target === '.env.secrets' ? '.env.secrets' : '.localprod/project.yaml'"
+                              ></span>
+                            </td>
+                            <td class="px-3 py-2 text-right">
+                              <div class="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  x-show="env.is_secret"
+                                  x-bind:data-env-reveal="env.key"
+                                  class="h-6 rounded border border-cyan-500/40 bg-cyan-500/10 px-2 text-[10px] font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:border-[#22D3EE]/40 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                                  x-on:click="toggleRevealSecret(env)"
+                                  x-text="isSecretRevealed(env.key) ? 'Hide' : 'Reveal'"
+                                ></button>
+                                <button
+                                  type="button"
+                                  x-bind:data-env-remove="env.key"
+                                  class="h-6 rounded border border-slate-300 px-2 text-[10px] font-medium text-slate-600 hover:border-[#F43F5E]/60 hover:text-[#F43F5E] dark:border-[#1E293B] dark:text-slate-400"
+                                  x-on:click="removeEnvVar(env.key)"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        </template>
+                        <tr x-show="!activeProject.env_vars || activeProject.env_vars.length === 0">
+                          <td colspan="5" class="px-3 py-4 text-center text-[11px] text-slate-500 dark:text-slate-400">
+                            No environment variables configured yet.
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- Add Env Var Form -->
+                  <form class="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-[#1E293B] dark:bg-[#0B0F17]" x-on:submit.prevent="addEnvVar()">
+                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-end">
+                      <div class="sm:col-span-4">
+                        <label for="input-env-key" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Key
+                        </label>
+                        <input
+                          id="input-env-key"
+                          type="text"
+                          class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 uppercase focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-100"
+                          x-model="envForm.key"
+                          placeholder="STRIPE_API_KEY"
+                        />
+                      </div>
+                      <div class="sm:col-span-4">
+                        <label for="input-env-value" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Value
+                        </label>
+                        <input
+                          id="input-env-value"
+                          x-bind:type="envForm.is_secret ? 'password' : 'text'"
+                          class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-100"
+                          x-model="envForm.value"
+                          placeholder="value"
+                        />
+                      </div>
+                      <div class="flex h-8 items-center gap-2 sm:col-span-2">
+                        <label class="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                          <input
+                            id="input-env-secret"
+                            type="checkbox"
+                            class="h-3.5 w-3.5 accent-[#F43F5E]"
+                            x-model="envForm.is_secret"
+                          />
+                          <span>Secret</span>
+                        </label>
+                      </div>
+                      <div class="sm:col-span-2">
+                        <button
+                          type="submit"
+                          id="btn-add-env"
+                          class="h-8 w-full rounded-md border border-cyan-500/60 bg-cyan-500/15 px-2 text-[11px] font-semibold whitespace-nowrap text-cyan-800 hover:bg-cyan-500/25 dark:border-[#22D3EE]/60 dark:bg-[#22D3EE]/15 dark:text-[#22D3EE]"
+                        >
+                          Add Variable
+                        </button>
+                      </div>
+                    </div>
+                    <p
+                      x-show="envFormError"
+                      id="env-form-error"
+                      class="mt-1.5 text-[10px] font-medium text-rose-700 dark:text-[#F43F5E]"
+                      x-text="envFormError"
+                    ></p>
+                    <p x-show="!envFormError" class="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                      Checked <span class="font-semibold">Secret</span> values save masked into <span class="font-mono">.env.secrets</span> (owner-only <span class="font-mono">0600</span>, git-ignored); unchecked values save to <span class="font-mono">.localprod/project.yaml</span>.
+                    </p>
+                  </form>
+                </div>
               </div>
-            </div>
+            </template>
           </section>
 
           <!-- 8. Demo Apps -->

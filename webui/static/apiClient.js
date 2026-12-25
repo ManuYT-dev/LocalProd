@@ -521,6 +521,232 @@
         }
       );
     }
+
+    /**
+     * Update non-secret project settings or resource limits (with mock/404 fallback).
+     * @param {string} slug
+     * @param {object} patch
+     * @returns {Promise<object>}
+     */
+    async updateProjectSettings(slug, patch) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/settings",
+        {
+          method: "PUT",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify(patch || {}),
+        },
+        (state) => {
+          const proj = state.projects.find((item) => item.slug === slug);
+          if (!proj) {
+            throw new Error("Unknown project slug: " + slug);
+          }
+          const updates = patch || {};
+          Object.keys(updates).forEach((key) => {
+            if (key === "resources" && updates.resources) {
+              proj.resources = Object.assign({}, proj.resources, deepClone(updates.resources));
+            } else if (key !== "env_vars") {
+              proj[key] = deepClone(updates[key]);
+            }
+          });
+
+          const list = state.services[slug] || [];
+          const appSvc = list.find((item) => item.role === "app");
+          if (appSvc) {
+            if (proj.mode === "attach" || proj.resources.cpus === null) {
+              appSvc.cpu_cap_pct = null;
+            } else if (typeof proj.resources.cpus === "number") {
+              appSvc.cpu_cap_pct = Math.round(proj.resources.cpus * 100);
+            }
+            if (proj.mode === "attach" || proj.resources.memory_mb === null) {
+              appSvc.ram_cap_mb = null;
+            } else if (typeof proj.resources.memory_mb === "number") {
+              appSvc.ram_cap_mb = proj.resources.memory_mb;
+            }
+            if (typeof proj.app_port === "number") {
+              appSvc.port = proj.app_port;
+            }
+          }
+
+          if (state.caddyfile_preview && state.caddyfile_preview[slug]) {
+            const upstream = proj.mode === "attach"
+              ? "toxiproxy:8474"
+              : "app:" + String(proj.app_port || 8000);
+            const staticBlock = proj.mode === "attach"
+              ? ""
+              : "    handle_path /static/* {\n        root * /srv/static\n        file_server\n    }\n    handle_path /media/* {\n        root * /srv/media\n        file_server\n    }\n";
+            state.caddyfile_preview[slug] =
+              proj.domain +
+              " {\n    tls internal\n    encode zstd gzip\n    request_body {\n        max_size " +
+              String(proj.max_upload_mb || 10) +
+              "MB\n    }\n" +
+              staticBlock +
+              "    reverse_proxy " +
+              upstream +
+              "\n}";
+          }
+
+          return {
+            slug: slug,
+            project: deepClone(proj),
+            services: deepClone(list),
+            caddyfile_preview: deepClone(state.caddyfile_preview[slug] || ""),
+          };
+        }
+      );
+    }
+
+    /**
+     * Add an environment variable row honoring secret-split isolation.
+     * Secret values are never stored in cleartext inside project.env_vars.
+     * @param {string} slug
+     * @param {{key: string, value: string, is_secret: boolean}} payload
+     * @returns {Promise<object>}
+     */
+    async addEnvVar(slug, payload) {
+      const cleanKey = String((payload && payload.key) || "").trim();
+      const isSecret = Boolean(payload && payload.is_secret);
+      const rawValue = String((payload && payload.value) || "");
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/env",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify({ key: cleanKey, value: rawValue, is_secret: isSecret }),
+        },
+        (state) => {
+          const proj = state.projects.find((item) => item.slug === slug);
+          if (!proj) {
+            throw new Error("Unknown project slug: " + slug);
+          }
+          if (!cleanKey) {
+            throw new Error("Environment variable key is required.");
+          }
+          if (proj.env_vars.some((item) => item.key === cleanKey)) {
+            throw new Error("Environment variable already exists: " + cleanKey);
+          }
+          const entry = isSecret
+            ? {
+                key: cleanKey,
+                value: null,
+                is_secret: true,
+                masked_value: "••••••••••••",
+                storage_target: ".env.secrets",
+              }
+            : {
+                key: cleanKey,
+                value: rawValue,
+                is_secret: false,
+                masked_value: "",
+                storage_target: "project.yaml",
+              };
+          proj.env_vars.push(entry);
+          return {
+            slug: slug,
+            env_var: deepClone(entry),
+            env_vars: deepClone(proj.env_vars),
+          };
+        }
+      );
+    }
+
+    /**
+     * Toggle an environment variable between project.yaml and git-ignored .env.secrets.
+     * @param {string} slug
+     * @param {string} key
+     * @param {boolean} isSecret
+     * @param {string} [fallbackValue]
+     * @returns {Promise<object>}
+     */
+    async toggleEnvSecret(slug, key, isSecret, fallbackValue) {
+      const secretFlag = Boolean(isSecret);
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/env/" + encodeURIComponent(key),
+        {
+          method: "PUT",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify({ is_secret: secretFlag }),
+        },
+        (state) => {
+          const proj = state.projects.find((item) => item.slug === slug);
+          if (!proj) {
+            throw new Error("Unknown project slug: " + slug);
+          }
+          const item = proj.env_vars.find((env) => env.key === key);
+          if (!item) {
+            throw new Error("Unknown environment variable: " + key);
+          }
+          item.is_secret = secretFlag;
+          if (secretFlag) {
+            item.value = null;
+            item.masked_value = "••••••••••••";
+            item.storage_target = ".env.secrets";
+          } else {
+            item.value = typeof fallbackValue === "string" ? fallbackValue : "";
+            item.masked_value = "";
+            item.storage_target = "project.yaml";
+          }
+          return {
+            slug: slug,
+            env_var: deepClone(item),
+            env_vars: deepClone(proj.env_vars),
+          };
+        }
+      );
+    }
+
+    /**
+     * Remove an environment variable row from the active project.
+     * @param {string} slug
+     * @param {string} key
+     * @returns {Promise<object>}
+     */
+    async removeEnvVar(slug, key) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/env/" + encodeURIComponent(key),
+        {
+          method: "DELETE",
+          headers: this._buildHeaders(false),
+        },
+        (state) => {
+          const proj = state.projects.find((item) => item.slug === slug);
+          if (!proj) {
+            throw new Error("Unknown project slug: " + slug);
+          }
+          proj.env_vars = proj.env_vars.filter((env) => env.key !== key);
+          return {
+            slug: slug,
+            removed: key,
+            env_vars: deepClone(proj.env_vars),
+          };
+        }
+      );
+    }
+
+    /**
+     * Reveal a masked secret placeholder strictly on explicit user click.
+     * @param {string} slug
+     * @param {string} key
+     * @returns {Promise<object>}
+     */
+    async revealEnvSecret(slug, key) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/env/" + encodeURIComponent(key) + "/reveal",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify({}),
+        },
+        () => {
+          return {
+            slug: slug,
+            key: key,
+            value: "[mock-secret:" + key + " — local .env.secrets]",
+            is_mock: true,
+          };
+        }
+      );
+    }
   }
 
   window.LocalProdApiClient = LocalProdApiClient;

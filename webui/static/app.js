@@ -48,6 +48,17 @@
     },
   };
 
+  const DOMAIN_REGEX = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(internal|test)$/;
+  const APT_PACKAGE_REGEX = /^[a-z0-9][a-z0-9+.-]*$/;
+  const ENV_KEY_REGEX = /^[A-Z_][A-Z0-9_]*$/;
+
+  const RESOURCE_PRESETS = {
+    tiny: { preset: "tiny", label: "Tiny VPS", cpus: 0.5, memory_mb: 512, swap_lock: true, pids_limit: 256 },
+    small: { preset: "small", label: "Small", cpus: 1.0, memory_mb: 2048, swap_lock: true, pids_limit: 256 },
+    medium: { preset: "medium", label: "Medium", cpus: 2.0, memory_mb: 4096, swap_lock: true, pids_limit: 256 },
+    unlimited: { preset: "unlimited", label: "Unlimited", cpus: null, memory_mb: null, swap_lock: false, pids_limit: null },
+  };
+
   function readStoredTheme() {
     try {
       const saved = window.localStorage.getItem("localprod.theme");
@@ -123,6 +134,29 @@
         caddyCopied: false,
         logsCopied: false,
 
+        // View 7: Settings & Env transient UI state
+        cpuUnit: "vcpu",
+        settingsDomainDraft: "",
+        settingsDomainError: "",
+        settingsAptInput: "",
+        settingsAptError: "",
+        settingsCustomUploadMb: 50,
+        envForm: {
+          key: "",
+          value: "",
+          is_secret: false,
+        },
+        envFormError: "",
+        revealedSecretsByProject: {},
+        transientSecretCacheByProject: {},
+        resourcePresets: [
+          { id: "tiny", label: "Tiny VPS", spec: "0.5 vCPU / 512 MB" },
+          { id: "small", label: "Small", spec: "1 vCPU / 2048 MB" },
+          { id: "medium", label: "Medium", spec: "2 vCPU / 4096 MB" },
+          { id: "unlimited", label: "Unlimited", spec: "No cgroup cap" },
+          { id: "custom", label: "Custom", spec: "Manual tuning" },
+        ],
+
         toastMessage: "",
         toastTone: "cyan",
         _toastTimer: null,
@@ -155,6 +189,7 @@
             this.isLoadRunning = Boolean(
               this.loadSnapshot && this.loadSnapshot.state === "running"
             );
+            this.syncSettingsFromProject();
           } catch (err) {
             this.errorMessage = err instanceof Error ? err.message : String(err);
           } finally {
@@ -485,6 +520,7 @@
               this.servicesByProject = result.services;
             }
             const switched = this.activeProject;
+            this.syncSettingsFromProject();
             this.showToast(
               (stopCurrent ? "Stopped previous stack and switched to " : "Switched to ") +
                 (switched ? switched.name : targetSlug),
@@ -1199,6 +1235,684 @@
           this.logsDrawer.open = false;
           if (this.shellDrawer.open) {
             this.closeShell();
+          }
+        },
+
+        // ---- View 7: Settings, Resource Presets & Env Secret-Split ----
+
+        /**
+         * Synchronize transient Settings & Env drafts with the currently selected project.
+         */
+        syncSettingsFromProject() {
+          const proj = this.activeProject;
+          this.settingsDomainError = "";
+          this.settingsAptInput = "";
+          this.settingsAptError = "";
+          this.envFormError = "";
+          if (!proj) {
+            this.settingsDomainDraft = "";
+            this.settingsCustomUploadMb = 10;
+            return;
+          }
+          this.settingsDomainDraft = proj.domain || "";
+          this.settingsCustomUploadMb = Number(proj.max_upload_mb || 10);
+        },
+
+        /**
+         * Effective available RAM in MiB computed as min(host_ram_mb, docker_vm_ram_mb).
+         * @returns {number}
+         */
+        get effectiveRamMb() {
+          if (!this.prechecks) {
+            return 0;
+          }
+          const host = Number(this.prechecks.host_ram_mb || 0);
+          const vm = Number(this.prechecks.docker_vm_ram_mb || 0);
+          if (host > 0 && vm > 0) {
+            return Math.min(host, vm);
+          }
+          return vm || host;
+        },
+
+        /**
+         * Name of the binding memory constraint (Host vs Docker VM).
+         * @returns {string}
+         */
+        get headroomConstraintLabel() {
+          if (!this.prechecks) {
+            return "Unknown";
+          }
+          const host = Number(this.prechecks.host_ram_mb || 0);
+          const vm = Number(this.prechecks.docker_vm_ram_mb || 0);
+          if (vm > 0 && (host === 0 || vm <= host)) {
+            return "Docker VM RAM";
+          }
+          return "Host RAM";
+        },
+
+        /**
+         * Percentage of effective available RAM allocated to the active project.
+         * @returns {number|null}
+         */
+        get headroomPct() {
+          const proj = this.activeProject;
+          if (!proj || proj.mode === "attach" || proj.resources.memory_mb === null) {
+            return null;
+          }
+          const eff = this.effectiveRamMb;
+          if (!eff || eff <= 0) {
+            return null;
+          }
+          return Math.round((Number(proj.resources.memory_mb) / eff) * 1000) / 10;
+        },
+
+        /**
+         * Severity level for VM-aware RAM headroom warnings.
+         * @returns {"disabled"|"unlimited"|"ok"|"warn"|"critical"}
+         */
+        get headroomLevel() {
+          if (this.isAttachMode) {
+            return "disabled";
+          }
+          const pct = this.headroomPct;
+          if (pct === null) {
+            return "unlimited";
+          }
+          if (pct > 80) {
+            return "critical";
+          }
+          if (pct > 70) {
+            return "warn";
+          }
+          return "ok";
+        },
+
+        /**
+         * Human-readable headroom status readout message.
+         * @returns {string}
+         */
+        get headroomMessage() {
+          const level = this.headroomLevel;
+          if (level === "disabled") {
+            return "Attach Mode — cgroup memory caps disabled (host process managed externally).";
+          }
+          if (level === "unlimited") {
+            return "Unlimited — limit keys are conditionally omitted from generated docker-compose.yml.";
+          }
+          const pct = this.headroomPct;
+          if (level === "critical") {
+            return "Critical Headroom Alert: " + pct + "% (>80%) of available VM RAM — risk of OOM 137.";
+          }
+          if (level === "warn") {
+            return "Headroom Warning: " + pct + "% (>70%) of available VM RAM — leave margin for DB/OS cache.";
+          }
+          return "Healthy Headroom: " + pct + "% of available " + this.headroomConstraintLabel + ".";
+        },
+
+        /**
+         * Current CPU limit in vCPUs (0 when unlimited/attach).
+         * @returns {number}
+         */
+        get cpuVcpuValue() {
+          const proj = this.activeProject;
+          if (!proj || proj.resources.cpus === null || proj.resources.cpus === undefined) {
+            return 0;
+          }
+          return Math.round(Number(proj.resources.cpus) * 100) / 100;
+        },
+
+        /**
+         * Current CPU limit in percent of 1 core (1.0 vCPU = 100%).
+         * @returns {number}
+         */
+        get cpuPctValue() {
+          return Math.round(this.cpuVcpuValue * 100);
+        },
+
+        /**
+         * Maximum value for the RAM headroom slider so users can explore >80% warnings.
+         * @returns {number}
+         */
+        get ramSliderMaxMb() {
+          return Math.max(8192, this.effectiveRamMb || 8192);
+        },
+
+        /**
+         * Persist a partial settings update via apiClient and sync UI state.
+         * @param {object} patch
+         * @param {string} [toastText]
+         * @param {"cyan"|"emerald"|"amber"|"rose"} [tone]
+         */
+        async applyProjectSettings(patch, toastText, tone) {
+          if (!this.activeProjectSlug) {
+            return;
+          }
+          try {
+            const res = await window.LocalProdApi.updateProjectSettings(
+              this.activeProjectSlug,
+              patch
+            );
+            const idx = this.projects.findIndex((p) => p.slug === this.activeProjectSlug);
+            if (idx >= 0 && res.project) {
+              this.projects[idx] = res.project;
+            }
+            if (res.services) {
+              this.servicesByProject[this.activeProjectSlug] = res.services;
+            }
+            if (typeof res.caddyfile_preview === "string" && res.caddyfile_preview) {
+              this.caddyfilePreview[this.activeProjectSlug] = res.caddyfile_preview;
+            }
+            if (toastText) {
+              this.showToast(toastText, tone || "cyan");
+            }
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
+        /**
+         * Switch active project between Managed Mode and Attach Mode in Settings.
+         * @param {"managed"|"attach"} mode
+         */
+        async setConnectionMode(mode) {
+          if (!this.activeProject) {
+            return;
+          }
+          const nextMode = mode === "attach" ? "attach" : "managed";
+          if (this.activeProject.mode === nextMode) {
+            return;
+          }
+          const patch = { mode: nextMode };
+          if (nextMode === "managed" && !this.activeProject.path) {
+            patch.path = "/workspace/" + this.activeProject.slug;
+          }
+          await this.applyProjectSettings(
+            patch,
+            nextMode === "attach"
+              ? "Switched to Attach Mode — Docker build & cgroup limits disabled."
+              : "Switched to Managed Mode — container build & cgroup limits enabled.",
+            nextMode === "attach" ? "amber" : "cyan"
+          );
+        },
+
+        /**
+         * Mock helper for Folder Picker "Browse..." button in UI-only mode.
+         */
+        browseProjectFolder() {
+          if (!this.activeProject) {
+            return;
+          }
+          const mockPath = this.activeProject.path || "/workspace/" + this.activeProject.slug;
+          this.applyProjectSettings(
+            { path: mockPath },
+            "Selected folder (mock picker): " + mockPath + " — native OS dialog wires in backend.",
+            "cyan"
+          );
+        },
+
+        /**
+         * Validate fake domain input live and persist when valid.
+         * @param {string} rawDomain
+         */
+        async updateFakeDomain(rawDomain) {
+          const cleaned = String(rawDomain || "").trim().toLowerCase();
+          this.settingsDomainDraft = cleaned;
+          if (!cleaned || !DOMAIN_REGEX.test(cleaned)) {
+            this.settingsDomainError =
+              "Domain must match ^[a-z0-9-]+(\\.[a-z0-9-]+)*\\.(internal|test)$ (e.g. app.internal).";
+            return;
+          }
+          this.settingsDomainError = "";
+          await this.applyProjectSettings({ domain: cleaned });
+        },
+
+        /**
+         * Persist app port, worker count, or command fields safely.
+         * @param {string} field
+         * @param {*} rawValue
+         */
+        async updateProjectField(field, rawValue) {
+          if (!this.activeProject) {
+            return;
+          }
+          let value = rawValue;
+          if (field === "app_port") {
+            const port = Number.parseInt(String(rawValue), 10);
+            if (!Number.isFinite(port) || port < 1 || port > 65535) {
+              this.showToast("Port must be between 1 and 65535.", "rose");
+              return;
+            }
+            value = port;
+          } else if (field === "workers") {
+            const workers = Number.parseInt(String(rawValue), 10);
+            if (!Number.isFinite(workers) || workers < 1 || workers > 128) {
+              this.showToast("Workers must be between 1 and 128.", "rose");
+              return;
+            }
+            value = workers;
+          }
+          const patch = {};
+          patch[field] = value;
+          await this.applyProjectSettings(patch);
+        },
+
+        /**
+         * Toggle whether to build using the repository's custom Dockerfile.
+         * @param {boolean} enabled
+         */
+        async setUseCustomDockerfile(enabled) {
+          if (this.isAttachMode) {
+            return;
+          }
+          const flag = Boolean(enabled);
+          await this.applyProjectSettings(
+            { use_custom_dockerfile: flag },
+            flag
+              ? "Using repository custom Dockerfile for builds."
+              : "Using LocalProd generic Dockerfile.prod builder.",
+            "cyan"
+          );
+        },
+
+        /**
+         * Live-validate the apt packages input field without mutating project state.
+         * @param {string} raw
+         */
+        validateAptDraft(raw) {
+          this.settingsAptInput = raw;
+          const trimmed = String(raw || "").trim();
+          if (!trimmed) {
+            this.settingsAptError = "";
+            return;
+          }
+          const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+          const bad = tokens.find((tok) => !APT_PACKAGE_REGEX.test(tok));
+          if (bad) {
+            this.settingsAptError =
+              "Rejected invalid apt package '" +
+              bad +
+              "'. Allowed pattern: ^[a-z0-9][a-z0-9+.-]*$";
+          } else {
+            this.settingsAptError = "";
+          }
+        },
+
+        /**
+         * Validate and add one or more space/comma-separated apt packages.
+         */
+        async addAptPackages() {
+          if (!this.activeProject || this.isAttachMode) {
+            return;
+          }
+          const trimmed = String(this.settingsAptInput || "").trim();
+          if (!trimmed) {
+            this.settingsAptError = "Enter a valid Debian package name (e.g. ffmpeg or libpq-dev).";
+            return;
+          }
+          const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+          const bad = tokens.find((tok) => !APT_PACKAGE_REGEX.test(tok));
+          if (bad) {
+            this.settingsAptError =
+              "Rejected invalid apt package '" +
+              bad +
+              "'. Allowed pattern: ^[a-z0-9][a-z0-9+.-]*$";
+            return;
+          }
+          const merged = Array.from(new Set([...(this.activeProject.apt_packages || []), ...tokens]));
+          this.settingsAptError = "";
+          this.settingsAptInput = "";
+          await this.applyProjectSettings(
+            { apt_packages: merged },
+            "Added apt package(s): " + tokens.join(", "),
+            "emerald"
+          );
+        },
+
+        /**
+         * Remove a validated apt package chip from the active project.
+         * @param {string} pkg
+         */
+        async removeAptPackage(pkg) {
+          if (!this.activeProject || this.isAttachMode) {
+            return;
+          }
+          const next = (this.activeProject.apt_packages || []).filter((item) => item !== pkg);
+          await this.applyProjectSettings(
+            { apt_packages: next },
+            "Removed apt package: " + pkg,
+            "amber"
+          );
+        },
+
+        /**
+         * Update Caddy Max Upload Size (renders block-form request_body { max_size <N>MB }).
+         * @param {number|string} rawMb
+         */
+        async setMaxUploadMb(rawMb) {
+          const mb = Number.parseInt(String(rawMb), 10);
+          if (!Number.isFinite(mb) || mb < 1 || mb > 4096) {
+            this.showToast("Max Upload Size must be between 1 MB and 4096 MB.", "rose");
+            return;
+          }
+          this.settingsCustomUploadMb = mb;
+          await this.applyProjectSettings(
+            { max_upload_mb: mb },
+            "Max Upload Size set to " + mb + "MB (Caddy block syntax updated).",
+            "cyan"
+          );
+        },
+
+        /**
+         * Apply a VPS resource preset (or switch to Custom).
+         * @param {"tiny"|"small"|"medium"|"unlimited"|"custom"} presetId
+         */
+        async selectResourcePreset(presetId) {
+          if (!this.activeProject || this.isAttachMode) {
+            return;
+          }
+          if (presetId === "custom") {
+            const current = this.activeProject.resources || {};
+            const nextResources = {
+              preset: "custom",
+              cpus: current.cpus !== null && current.cpus !== undefined ? current.cpus : 1.0,
+              memory_mb:
+                current.memory_mb !== null && current.memory_mb !== undefined
+                  ? current.memory_mb
+                  : 2048,
+              swap_lock: current.preset === "unlimited" ? true : Boolean(current.swap_lock),
+              pids_limit: current.pids_limit || 256,
+            };
+            await this.applyProjectSettings(
+              { resources: nextResources },
+              "Custom resource limits active — tune CPU & RAM below.",
+              "cyan"
+            );
+            return;
+          }
+
+          const preset = RESOURCE_PRESETS[presetId];
+          if (!preset) {
+            return;
+          }
+          await this.applyProjectSettings(
+            {
+              resources: {
+                preset: preset.preset,
+                cpus: preset.cpus,
+                memory_mb: preset.memory_mb,
+                swap_lock: preset.swap_lock,
+                pids_limit: preset.pids_limit,
+              },
+            },
+            preset.preset === "unlimited"
+              ? "Preset set to Unlimited — limit keys omitted from Compose YAML."
+              : "Preset set to " + preset.label + " (" + preset.cpus + " vCPU / " + preset.memory_mb + " MB).",
+            preset.preset === "unlimited" ? "amber" : "cyan"
+          );
+        },
+
+        /**
+         * Update CPU cap from a vCPU value (1.0 vCPU = 100%).
+         * @param {number|string} rawVcpu
+         */
+        async setCpuVcpu(rawVcpu) {
+          if (!this.activeProject || this.isAttachMode) {
+            return;
+          }
+          const parsed = Number.parseFloat(String(rawVcpu));
+          if (!Number.isFinite(parsed) || parsed < 0.1) {
+            return;
+          }
+          const clamped = Math.min(16, Math.round(parsed * 100) / 100);
+          const current = this.activeProject.resources || {};
+          await this.applyProjectSettings({
+            resources: {
+              preset: "custom",
+              cpus: clamped,
+              memory_mb:
+                current.memory_mb !== null && current.memory_mb !== undefined
+                  ? current.memory_mb
+                  : 2048,
+              swap_lock: Boolean(current.swap_lock),
+              pids_limit: current.pids_limit || 256,
+            },
+          });
+        },
+
+        /**
+         * Update CPU cap from a percentage value (100% = 1.0 vCPU).
+         * @param {number|string} rawPct
+         */
+        async setCpuPct(rawPct) {
+          const pct = Number.parseFloat(String(rawPct));
+          if (!Number.isFinite(pct) || pct < 10) {
+            return;
+          }
+          const clampedPct = Math.min(1600, Math.round(pct));
+          await this.setCpuVcpu(clampedPct / 100);
+        },
+
+        /**
+         * Update RAM limit in MiB and switch preset to custom.
+         * @param {number|string} rawMb
+         */
+        async setMemoryMb(rawMb) {
+          if (!this.activeProject || this.isAttachMode) {
+            return;
+          }
+          const parsed = Number.parseInt(String(rawMb), 10);
+          if (!Number.isFinite(parsed) || parsed < 128) {
+            return;
+          }
+          const clamped = Math.min(65536, parsed);
+          const current = this.activeProject.resources || {};
+          await this.applyProjectSettings({
+            resources: {
+              preset: "custom",
+              cpus:
+                current.cpus !== null && current.cpus !== undefined
+                  ? current.cpus
+                  : 1.0,
+              memory_mb: clamped,
+              swap_lock: current.preset === "unlimited" ? true : Boolean(current.swap_lock),
+              pids_limit: current.pids_limit || 256,
+            },
+          });
+        },
+
+        /**
+         * Toggle Swap-Lock parity (service-root mem_limit == memswap_limit).
+         */
+        async toggleSwapLock() {
+          if (!this.activeProject || this.isAttachMode) {
+            return;
+          }
+          const current = this.activeProject.resources || {};
+          if (current.memory_mb === null) {
+            return;
+          }
+          const nextFlag = !current.swap_lock;
+          await this.applyProjectSettings(
+            {
+              resources: Object.assign({}, current, { swap_lock: nextFlag }),
+            },
+            nextFlag
+              ? "Swap-Lock enabled: mem_limit + memswap_limit emitted identically."
+              : "Swap-Lock disabled: container may spill into VM swap.",
+            nextFlag ? "emerald" : "amber"
+          );
+        },
+
+        /**
+         * Return whether a given secret env var key is currently revealed in memory.
+         * @param {string} key
+         * @returns {boolean}
+         */
+        isSecretRevealed(key) {
+          const map = this.revealedSecretsByProject[this.activeProjectSlug] || {};
+          return Boolean(map[key]);
+        },
+
+        /**
+         * Return the displayed value for an env var row (masked by default for secrets).
+         * @param {object} env
+         * @returns {string}
+         */
+        displayEnvValue(env) {
+          if (!env) {
+            return "";
+          }
+          if (!env.is_secret) {
+            return env.value || "";
+          }
+          const map = this.revealedSecretsByProject[this.activeProjectSlug] || {};
+          if (Object.prototype.hasOwnProperty.call(map, env.key)) {
+            return map[env.key];
+          }
+          return env.masked_value || "••••••••••••";
+        },
+
+        /**
+         * Toggle Reveal/Hide on a secret env var (never exposing real secrets by default).
+         * @param {object} env
+         */
+        async toggleRevealSecret(env) {
+          if (!env || !env.is_secret || !this.activeProjectSlug) {
+            return;
+          }
+          if (!this.revealedSecretsByProject[this.activeProjectSlug]) {
+            this.revealedSecretsByProject[this.activeProjectSlug] = {};
+          }
+          const map = this.revealedSecretsByProject[this.activeProjectSlug];
+          if (Object.prototype.hasOwnProperty.call(map, env.key)) {
+            delete map[env.key];
+            return;
+          }
+          const transient = this.transientSecretCacheByProject[this.activeProjectSlug] || {};
+          if (Object.prototype.hasOwnProperty.call(transient, env.key)) {
+            map[env.key] = transient[env.key] + " (mock in-memory)";
+            return;
+          }
+          try {
+            const res = await window.LocalProdApi.revealEnvSecret(this.activeProjectSlug, env.key);
+            map[env.key] = res.value;
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
+        /**
+         * Add a new environment variable from the Settings form.
+         */
+        async addEnvVar() {
+          if (!this.activeProject || !this.activeProjectSlug) {
+            return;
+          }
+          const key = String(this.envForm.key || "").trim().toUpperCase();
+          const value = String(this.envForm.value || "");
+          const isSecret = Boolean(this.envForm.is_secret);
+
+          if (!key || !ENV_KEY_REGEX.test(key)) {
+            this.envFormError = "Key must match ^[A-Z_][A-Z0-9_]*$ (e.g. API_KEY).";
+            return;
+          }
+          if (this.activeProject.env_vars.some((item) => item.key === key)) {
+            this.envFormError = "Variable '" + key + "' already exists.";
+            return;
+          }
+          this.envFormError = "";
+
+          try {
+            const res = await window.LocalProdApi.addEnvVar(this.activeProjectSlug, {
+              key: key,
+              value: value,
+              is_secret: isSecret,
+            });
+            if (res.env_vars) {
+              this.activeProject.env_vars = res.env_vars;
+            }
+            if (isSecret) {
+              if (!this.transientSecretCacheByProject[this.activeProjectSlug]) {
+                this.transientSecretCacheByProject[this.activeProjectSlug] = {};
+              }
+              this.transientSecretCacheByProject[this.activeProjectSlug][key] =
+                value || "[empty]";
+            }
+            this.envForm = { key: "", value: "", is_secret: false };
+            this.showToast(
+              isSecret
+                ? "Added masked secret '" + key + "' -> .env.secrets (0600)."
+                : "Added '" + key + "' -> .localprod/project.yaml.",
+              isSecret ? "amber" : "emerald"
+            );
+          } catch (err) {
+            this.envFormError = err instanceof Error ? err.message : String(err);
+          }
+        },
+
+        /**
+         * Toggle Secret classification on an existing environment variable row.
+         * @param {object} env
+         */
+        async toggleEnvRowSecret(env) {
+          if (!env || !this.activeProject || !this.activeProjectSlug) {
+            return;
+          }
+          const nextSecret = !env.is_secret;
+          if (!this.transientSecretCacheByProject[this.activeProjectSlug]) {
+            this.transientSecretCacheByProject[this.activeProjectSlug] = {};
+          }
+          const transient = this.transientSecretCacheByProject[this.activeProjectSlug];
+          if (nextSecret) {
+            transient[env.key] = env.value || transient[env.key] || "";
+            if (this.revealedSecretsByProject[this.activeProjectSlug]) {
+              delete this.revealedSecretsByProject[this.activeProjectSlug][env.key];
+            }
+          }
+          const restoreValue = nextSecret ? "" : (transient[env.key] || "");
+          try {
+            const res = await window.LocalProdApi.toggleEnvSecret(
+              this.activeProjectSlug,
+              env.key,
+              nextSecret,
+              restoreValue
+            );
+            if (res.env_vars) {
+              this.activeProject.env_vars = res.env_vars;
+            }
+            this.showToast(
+              nextSecret
+                ? "Moved '" + env.key + "' to git-ignored .env.secrets (masked)."
+                : "Moved '" + env.key + "' to .localprod/project.yaml.",
+              nextSecret ? "amber" : "cyan"
+            );
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
+        /**
+         * Remove an environment variable row from the active project.
+         * @param {string} key
+         */
+        async removeEnvVar(key) {
+          if (!this.activeProject || !this.activeProjectSlug) {
+            return;
+          }
+          try {
+            const res = await window.LocalProdApi.removeEnvVar(this.activeProjectSlug, key);
+            if (res.env_vars) {
+              this.activeProject.env_vars = res.env_vars;
+            }
+            if (this.revealedSecretsByProject[this.activeProjectSlug]) {
+              delete this.revealedSecretsByProject[this.activeProjectSlug][key];
+            }
+            if (this.transientSecretCacheByProject[this.activeProjectSlug]) {
+              delete this.transientSecretCacheByProject[this.activeProjectSlug][key];
+            }
+            this.showToast("Removed environment variable '" + key + "'.", "amber");
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
           }
         },
 
