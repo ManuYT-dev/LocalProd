@@ -9,9 +9,10 @@
     <script src="/static/mockData.js" defer></script>
     <script src="/static/apiClient.js" defer></script>
     <script src="/static/terminal.js" defer></script>
+    <script src="/vendor/chart.umd.min.js" defer></script>
+    <script src="/static/charts.js" defer></script>
     <script src="/static/app.js" defer></script>
     <script src="/vendor/alpine.min.js" defer></script>
-    <script src="/vendor/chart.umd.min.js" defer></script>
     <script src="/vendor/xterm.min.js" defer></script>
     <script src="/vendor/addon-fit.min.js" defer></script>
   </head>
@@ -440,13 +441,14 @@
             x-cloak
             x-show="showTutorialBanner"
             id="tutorial-callout"
-            class="mb-4 rounded-xl border border-[#22D3EE]/40 bg-cyan-50/70 p-4 dark:bg-[#22D3EE]/5"
+            class="mb-4 rounded-xl border border-[#22D3EE]/40 bg-cyan-50/70 px-4 py-3 dark:bg-[#22D3EE]/5"
           >
             <div class="flex items-start justify-between gap-4">
-              <div>
-                <p class="font-mono text-[10px] font-semibold uppercase tracking-widest text-cyan-700 dark:text-[#22D3EE]">
-                  Contextual Tutorial
-                </p>
+              <div class="min-w-0">
+                <p
+                  class="font-mono text-[10px] font-semibold uppercase tracking-widest text-cyan-700 dark:text-[#22D3EE]"
+                  x-text="'Contextual Tutorial · ' + activeNavItem.label"
+                ></p>
                 <h2 class="mt-0.5 text-sm font-semibold" x-text="activeTutorial.title"></h2>
                 <p class="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300" x-text="activeTutorial.body"></p>
               </div>
@@ -1732,62 +1734,724 @@
           </section>
 
           <!-- 4. Load & Breakpoint -->
-          <section x-show="activeTab === 'load'" x-cloak class="space-y-4">
-            <div class="grid grid-cols-2 gap-3 md:grid-cols-4" x-show="loadSnapshot">
-              <div class="lp-card rounded-xl p-3">
-                <div class="text-[11px] text-slate-500 dark:text-slate-400">Throughput</div>
-                <div class="mt-1 font-mono text-lg font-semibold text-cyan-700 tabular-nums dark:text-[#22D3EE]" x-text="loadSnapshot ? loadSnapshot.rps.toFixed(1) + ' rps' : '—'"></div>
+          <section x-show="activeTab === 'load'" x-cloak id="view-load" class="space-y-4">
+            <!-- Mode Toggle & Run Controls Bar -->
+            <div class="lp-card rounded-xl p-4" id="load-controls-card">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2">
+                  <div
+                    class="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    role="group"
+                    aria-label="Load test mode"
+                  >
+                    <button
+                      type="button"
+                      id="btn-load-mode-mix"
+                      class="rounded-md px-2.5 py-1 text-[11px] font-semibold transition"
+                      x-bind:class="loadConfig && loadConfig.mode === 'mix'
+                        ? 'bg-cyan-500/20 text-cyan-800 dark:bg-[#22D3EE]/20 dark:text-[#22D3EE]'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'"
+                      x-on:click="setLoadMode('mix')"
+                    >
+                      Traffic Mix
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-load-mode-breakpoint"
+                      class="rounded-md px-2.5 py-1 text-[11px] font-semibold transition"
+                      x-bind:class="loadConfig && loadConfig.mode === 'breakpoint'
+                        ? 'bg-[#F59E0B]/20 text-amber-800 dark:text-[#F59E0B]'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'"
+                      x-on:click="setLoadMode('breakpoint')"
+                    >
+                      "Find My Limit" Breakpoint
+                    </button>
+                  </div>
+                  <span
+                    class="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] uppercase tabular-nums text-slate-600 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300"
+                    x-text="'Planned: ' + totalPlannedVus + ' VUs'"
+                  ></span>
+                  <span
+                    x-show="loadSnapshot"
+                    class="rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tabular-nums"
+                    x-bind:class="{
+                      'bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]': loadSnapshot && loadSnapshot.state === 'completed',
+                      'bg-[#F59E0B]/15 text-amber-700 dark:text-[#F59E0B]': loadSnapshot && loadSnapshot.state === 'running',
+                      'bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]': loadSnapshot && loadSnapshot.state === 'aborted',
+                      'bg-slate-200 text-slate-600 dark:bg-[#1E293B] dark:text-slate-300': !loadSnapshot || loadSnapshot.state === 'idle'
+                    }"
+                    x-text="loadSnapshot ? loadSnapshot.state : 'idle'"
+                  ></span>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    id="btn-load-rps-toggle"
+                    class="h-8 rounded-md border px-2.5 text-[11px] font-medium transition"
+                    x-bind:class="loadShowRpsOverlay
+                      ? 'border-[#22D3EE]/50 bg-[#22D3EE]/10 text-cyan-800 dark:text-[#22D3EE]'
+                      : 'border-slate-300 bg-white text-slate-600 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300'"
+                    x-on:click="toggleRpsOverlay()"
+                  >
+                    <span x-text="loadShowRpsOverlay ? 'RPS Overlay: ON' : 'RPS Overlay: OFF'"></span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-load-view-toggle"
+                    class="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-[11px] font-semibold transition"
+                    x-bind:class="isLoadRunning
+                      ? 'border-[#F43F5E] bg-[#F43F5E] text-white shadow-sm hover:bg-rose-600'
+                      : 'border-cyan-500/60 bg-cyan-500/15 text-cyan-800 hover:bg-cyan-500/25 dark:border-[#22D3EE]/60 dark:bg-[#22D3EE]/15 dark:text-[#22D3EE]'"
+                    x-on:click="toggleLoadTest()"
+                  >
+                    <span x-text="isLoadRunning ? 'Abort' : 'Run Load Test'"></span>
+                  </button>
+                </div>
               </div>
-              <div class="lp-card rounded-xl p-3">
-                <div class="text-[11px] text-slate-500 dark:text-slate-400">p50 / p95 Latency</div>
-                <div class="mt-1 font-mono text-lg font-semibold tabular-nums" x-text="loadSnapshot ? Math.round(loadSnapshot.p50_ms) + ' / ' + Math.round(loadSnapshot.p95_ms) + ' ms' : '—'"></div>
+
+              <!-- Config Strip: Ramp-up, Duration + Breakpoint Controls -->
+              <template x-if="loadConfig">
+              <div class="mt-3 grid grid-cols-2 gap-2 border-t border-slate-200 pt-3 sm:grid-cols-3 lg:grid-cols-6 dark:border-[#1E293B]">
+                <div>
+                  <label for="input-load-ramp" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Ramp-up (s)</label>
+                  <input
+                    id="input-load-ramp"
+                    type="number"
+                    min="0"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs tabular-nums focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    x-model.number="loadConfig.ramp_up_s"
+                  />
+                </div>
+                <div>
+                  <label for="input-load-duration" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Duration (s)</label>
+                  <input
+                    id="input-load-duration"
+                    type="number"
+                    min="1"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs tabular-nums focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    x-model.number="loadConfig.duration_s"
+                  />
+                </div>
+                <div x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
+                  <label for="input-load-step-users" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Step Users (+N)</label>
+                  <input
+                    id="input-load-step-users"
+                    type="number"
+                    min="1"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs tabular-nums focus:border-[#F59E0B] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    x-model.number="loadConfig.step_users"
+                  />
+                </div>
+                <div x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
+                  <label for="input-load-step-interval" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Step Interval (s)</label>
+                  <input
+                    id="input-load-step-interval"
+                    type="number"
+                    min="1"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs tabular-nums focus:border-[#F59E0B] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    x-model.number="loadConfig.step_interval_s"
+                  />
+                </div>
+                <div x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
+                  <label for="input-load-p95-threshold" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">p95 Threshold (ms)</label>
+                  <input
+                    id="input-load-p95-threshold"
+                    type="number"
+                    min="10"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs tabular-nums focus:border-[#F59E0B] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    x-model.number="loadConfig.p95_threshold_ms"
+                  />
+                </div>
+                <div x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
+                  <label for="input-load-err-threshold" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Error Rate (%)</label>
+                  <input
+                    id="input-load-err-threshold"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs tabular-nums focus:border-[#F59E0B] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    x-model.number="loadConfig.error_rate_threshold_pct"
+                  />
+                </div>
               </div>
-              <div class="lp-card rounded-xl p-3">
-                <div class="text-[11px] text-slate-500 dark:text-slate-400">Error Rate</div>
-                <div class="mt-1 font-mono text-lg font-semibold text-[#F59E0B] tabular-nums" x-text="loadSnapshot ? loadSnapshot.error_rate_pct.toFixed(1) + '%' : '—'"></div>
+              </template>
+            </div>
+
+            <!-- Deterministic Worker Starvation Alert Banner -->
+            <div
+              x-cloak
+              x-show="loadSnapshot && loadSnapshot.worker_starvation"
+              id="worker-starvation-banner"
+              class="rounded-xl border border-[#F59E0B]/60 bg-[#F59E0B]/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+              role="alert"
+            >
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded border border-[#F43F5E]/50 bg-[#F43F5E]/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-rose-700 dark:text-[#F43F5E]">
+                  Alert
+                </span>
+                <span class="font-semibold">Worker Starvation Detected</span>
               </div>
-              <div class="lp-card rounded-xl p-3">
-                <div class="text-[11px] text-slate-500 dark:text-slate-400">State</div>
-                <div class="mt-1 font-mono text-lg font-semibold uppercase tabular-nums" x-text="loadSnapshot ? loadSnapshot.state : 'idle'"></div>
+              <p class="mt-1 text-[11px] leading-relaxed">
+                Queue saturation heuristic tripped: tail latency ratio
+                <span class="font-mono font-semibold tabular-nums">p95 / p50 &gt;= 5</span>
+                or <span class="font-mono font-semibold tabular-nums">502/504 &gt; 1%</span>
+                while app CPU remains <span class="font-mono tabular-nums">&lt; 40%</span>
+                (<span class="font-mono tabular-nums" x-text="loadSnapshot ? loadSnapshot.cpu_pct.toFixed(1) + '%' : '—'"></span>)
+                and RAM <span class="font-mono tabular-nums">&lt; 80%</span>. Consider increasing Gunicorn/Uvicorn workers.
+              </p>
+            </div>
+
+            <!-- KPI Telemetry Row (tabular-nums) -->
+            <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8" x-show="loadSnapshot">
+              <div class="lp-card rounded-xl p-2.5">
+                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">RPS</div>
+                <div class="mt-0.5 font-mono text-base font-semibold text-cyan-700 tabular-nums dark:text-[#22D3EE]" x-text="loadSnapshot ? loadSnapshot.rps.toFixed(1) : '—'"></div>
+              </div>
+              <div class="lp-card rounded-xl p-2.5">
+                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">p50</div>
+                <div class="mt-0.5 font-mono text-base font-semibold text-emerald-700 tabular-nums dark:text-[#10B981]" x-text="loadSnapshot ? Math.round(loadSnapshot.p50_ms) + 'ms' : '—'"></div>
+              </div>
+              <div class="lp-card rounded-xl p-2.5">
+                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">p95</div>
+                <div class="mt-0.5 font-mono text-base font-semibold text-amber-700 tabular-nums dark:text-[#F59E0B]" x-text="loadSnapshot ? Math.round(loadSnapshot.p95_ms) + 'ms' : '—'"></div>
+              </div>
+              <div class="lp-card rounded-xl p-2.5">
+                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">p99</div>
+                <div class="mt-0.5 font-mono text-base font-semibold text-rose-700 tabular-nums dark:text-[#F43F5E]" x-text="loadSnapshot ? Math.round(loadSnapshot.p99_ms) + 'ms' : '—'"></div>
+              </div>
+              <div class="lp-card rounded-xl p-2.5">
+                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">Error %</div>
+                <div class="mt-0.5 font-mono text-base font-semibold tabular-nums" x-bind:class="loadSnapshot && loadSnapshot.error_rate_pct > 1 ? 'text-rose-700 dark:text-[#F43F5E]' : 'text-emerald-700 dark:text-[#10B981]'" x-text="loadSnapshot ? loadSnapshot.error_rate_pct.toFixed(1) + '%' : '—'"></div>
+              </div>
+              <div class="lp-card rounded-xl p-2.5">
+                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">Active VUs</div>
+                <div class="mt-0.5 font-mono text-base font-semibold tabular-nums" x-text="loadSnapshot ? loadSnapshot.active_vus : 0"></div>
+              </div>
+              <div class="lp-card rounded-xl p-2.5">
+                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">CPU %</div>
+                <div class="mt-0.5 font-mono text-base font-semibold text-cyan-700 tabular-nums dark:text-[#22D3EE]" x-text="loadSnapshot ? loadSnapshot.cpu_pct.toFixed(1) + '%' : '—'"></div>
+              </div>
+              <div class="lp-card rounded-xl p-2.5">
+                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">RAM MB</div>
+                <div class="mt-0.5 font-mono text-base font-semibold text-amber-700 tabular-nums dark:text-[#F59E0B]" x-text="loadSnapshot ? Math.round(loadSnapshot.ram_mb) : '—'"></div>
+              </div>
+            </div>
+
+            <!-- Live Chart.js v4 Canvases -->
+            <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div class="lp-card rounded-xl p-4">
+                <div class="mb-2 flex items-center justify-between gap-2">
+                  <h2 class="text-sm font-semibold">Latency &amp; Throughput</h2>
+                  <span class="font-mono text-[10px] text-slate-500 dark:text-slate-400">p50 / p95 / p99 + RPS</span>
+                </div>
+                <div class="relative h-56 w-full min-w-0">
+                  <canvas id="chart-load-latency" aria-label="Latency and throughput chart"></canvas>
+                </div>
+              </div>
+
+              <div class="lp-card rounded-xl p-4">
+                <div class="mb-2 flex items-center justify-between gap-2">
+                  <h2 class="text-sm font-semibold">Resource Telemetry</h2>
+                  <span class="font-mono text-[10px] text-slate-500 dark:text-slate-400">Container CPU % &amp; RAM MB</span>
+                </div>
+                <div class="relative h-56 w-full min-w-0">
+                  <canvas id="chart-load-resources" aria-label="Container CPU and RAM telemetry chart"></canvas>
+                </div>
+              </div>
+            </div>
+
+            <!-- Traffic Mix Persona Editor -->
+            <div class="lp-card rounded-xl p-4" id="persona-editor-card">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-[#1E293B]">
+                <h2 class="text-sm font-semibold">Traffic Mix Persona Editor</h2>
+                <span class="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400" x-text="(loadConfig && loadConfig.personas ? loadConfig.personas.length : 0) + ' persona(s)'"></span>
+              </div>
+
+              <div class="mt-3 overflow-x-auto rounded-lg border border-slate-200 dark:border-[#1E293B]">
+                <table class="w-full min-w-[600px] border-collapse text-left text-xs">
+                  <thead class="border-b border-slate-200 bg-slate-50 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-400">
+                    <tr>
+                      <th class="px-3 py-2">Persona</th>
+                      <th class="px-3 py-2">Flow</th>
+                      <th class="px-3 py-2">Virtual Users</th>
+                      <th class="px-3 py-2">Think Time (s)</th>
+                      <th class="px-3 py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-200 dark:divide-[#1E293B]">
+                    <template x-for="persona in (loadConfig && loadConfig.personas ? loadConfig.personas : [])" x-bind:key="persona.id">
+                      <tr class="hover:bg-slate-50/70 dark:hover:bg-[#172033]/40">
+                        <td class="px-3 py-2 font-medium" x-text="persona.name"></td>
+                        <td class="px-3 py-2">
+                          <select
+                            class="h-7 rounded border border-slate-300 bg-white px-2 font-mono text-[11px] dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                            x-model="persona.flow_id"
+                            x-bind:aria-label="'Flow for ' + persona.name"
+                          >
+                            <template x-for="flow in flows" x-bind:key="flow.id">
+                              <option x-bind:value="flow.id" x-text="flow.name"></option>
+                            </template>
+                          </select>
+                        </td>
+                        <td class="px-3 py-2">
+                          <input
+                            type="number"
+                            min="1"
+                            max="5000"
+                            class="h-7 w-20 rounded border border-slate-300 bg-white px-2 font-mono text-[11px] tabular-nums dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                            x-model.number="persona.virtual_users"
+                            x-bind:aria-label="'Virtual users for ' + persona.name"
+                          />
+                        </td>
+                        <td class="px-3 py-2">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.1"
+                            class="h-7 w-20 rounded border border-slate-300 bg-white px-2 font-mono text-[11px] tabular-nums dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                            x-model.number="persona.think_time_s"
+                            x-bind:aria-label="'Think time for ' + persona.name"
+                          />
+                        </td>
+                        <td class="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            class="h-7 rounded border border-slate-300 px-2 text-[10px] font-medium text-slate-600 hover:border-[#F43F5E]/60 hover:text-[#F43F5E] dark:border-[#1E293B] dark:text-slate-300"
+                            x-on:click="removePersona(persona.id)"
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Add Persona Form -->
+              <form class="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 sm:grid-cols-12 sm:items-end dark:border-[#1E293B] dark:bg-[#0B0F17]" x-on:submit.prevent="addPersona()">
+                <div class="sm:col-span-3">
+                  <label for="input-persona-name" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Name</label>
+                  <input
+                    id="input-persona-name"
+                    type="text"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#121826]"
+                    x-model="personaDraft.name"
+                    placeholder="API Bots"
+                  />
+                </div>
+                <div class="sm:col-span-4">
+                  <label for="input-persona-flow" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Flow</label>
+                  <select
+                    id="input-persona-flow"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-[11px] dark:border-[#1E293B] dark:bg-[#121826]"
+                    x-model="personaDraft.flow_id"
+                  >
+                    <template x-for="flow in flows" x-bind:key="flow.id">
+                      <option x-bind:value="flow.id" x-text="flow.name"></option>
+                    </template>
+                  </select>
+                </div>
+                <div class="sm:col-span-2">
+                  <label for="input-persona-vus" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">VUs</label>
+                  <input
+                    id="input-persona-vus"
+                    type="number"
+                    min="1"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-xs tabular-nums dark:border-[#1E293B] dark:bg-[#121826]"
+                    x-model.number="personaDraft.virtual_users"
+                  />
+                </div>
+                <div class="sm:col-span-1">
+                  <label for="input-persona-think" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Think</label>
+                  <input
+                    id="input-persona-think"
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-1.5 font-mono text-xs tabular-nums dark:border-[#1E293B] dark:bg-[#121826]"
+                    x-model.number="personaDraft.think_time_s"
+                  />
+                </div>
+                <div class="sm:col-span-2">
+                  <button
+                    type="submit"
+                    id="btn-add-persona"
+                    class="h-8 w-full rounded-md border border-cyan-500/60 bg-cyan-500/15 px-2.5 text-[11px] font-semibold text-cyan-800 hover:bg-cyan-500/25 dark:border-[#22D3EE]/60 dark:bg-[#22D3EE]/15 dark:text-[#22D3EE]"
+                  >
+                    + Add Persona
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <!-- Sample Failure Inspector (Pre-Scrubbed) -->
+            <div class="lp-card rounded-xl p-4" id="sample-failure-inspector">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-[#1E293B]">
+                <div>
+                  <h2 class="text-sm font-semibold">Sample Failure Inspector</h2>
+                  <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Click any row to inspect redacted failure context (secrets scrubbed in memory before disk write).
+                  </p>
+                </div>
+                <span
+                  class="rounded border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-rose-700 dark:text-[#F43F5E]"
+                  x-text="(loadSnapshot && loadSnapshot.failures ? loadSnapshot.failures.length : 0) + ' sample(s)'"
+                ></span>
+              </div>
+
+              <div class="mt-3 space-y-2">
+                <template x-for="fail in (loadSnapshot && loadSnapshot.failures ? loadSnapshot.failures : [])" x-bind:key="fail.id">
+                  <div class="rounded-lg border border-slate-200 bg-slate-50/70 dark:border-[#1E293B] dark:bg-[#0B0F17]" x-bind:data-failure-id="fail.id">
+                    <button
+                      type="button"
+                      class="flex w-full flex-wrap items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-slate-100/80 dark:hover:bg-[#172033]/60"
+                      x-on:click="toggleFailureSample(fail.id)"
+                    >
+                      <div class="flex min-w-0 flex-wrap items-center gap-2">
+                        <span
+                          class="rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
+                          x-bind:class="failureStatusBadgeClass(fail.status_code)"
+                          x-text="fail.status_code"
+                        ></span>
+                        <span class="font-mono text-[10px] font-semibold uppercase text-slate-600 dark:text-slate-300" x-text="fail.method"></span>
+                        <span class="truncate font-mono text-[11px] font-medium" x-text="fail.path"></span>
+                        <span class="text-[11px] text-slate-500 dark:text-slate-400" x-text="fail.error"></span>
+                      </div>
+                      <div class="flex shrink-0 items-center gap-2 font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+                        <span x-text="Math.round(fail.latency_ms) + ' ms'"></span>
+                        <span x-text="fail.timestamp"></span>
+                        <span class="text-cyan-700 dark:text-[#22D3EE]" x-text="expandedFailureId === fail.id ? 'Hide' : 'Inspect'"></span>
+                      </div>
+                    </button>
+                    <div
+                      x-cloak
+                      x-show="expandedFailureId === fail.id"
+                      class="border-t border-slate-200 px-3 py-2 dark:border-[#1E293B]"
+                    >
+                      <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Redacted Excerpt</div>
+                      <pre class="mt-1 overflow-x-auto rounded border border-slate-200 bg-white p-2 font-mono text-[11px] text-rose-700 dark:border-[#1E293B] dark:bg-[#121826] dark:text-amber-300" x-text="fail.redacted_snippet"></pre>
+                    </div>
+                  </div>
+                </template>
+                <div
+                  x-show="!loadSnapshot || !loadSnapshot.failures || loadSnapshot.failures.length === 0"
+                  class="rounded-lg border border-dashed border-slate-300 px-3 py-5 text-center text-xs text-slate-500 dark:border-[#1E293B] dark:text-slate-400"
+                >
+                  No failure samples recorded in this run.
+                </div>
               </div>
             </div>
           </section>
 
           <!-- 5. Profiler (Spark) -->
-          <section x-show="activeTab === 'profiler'" x-cloak class="space-y-4">
-            <div class="lp-card rounded-xl p-4" x-show="profile">
-              <div class="mb-3 flex items-center justify-between">
-                <h2 class="text-sm font-semibold">Spark-Style Python Profiler</h2>
-                <span class="font-mono text-xs text-cyan-700 tabular-nums dark:text-[#22D3EE]" x-text="profile ? profile.tool + ' · ' + profile.total_samples + ' samples' : ''"></span>
+          <section x-show="activeTab === 'profiler'" x-cloak id="view-profiler" class="space-y-4">
+            <!-- Tool & Capture Bar -->
+            <div class="lp-card rounded-xl p-4" id="profiler-controls-card">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2">
+                  <label for="select-profiler-tool" class="sr-only">Profiler tool</label>
+                  <select
+                    id="select-profiler-tool"
+                    class="h-8 rounded-md border border-slate-300 bg-slate-50 px-2.5 font-mono text-xs text-slate-900 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-100"
+                    x-model="profilerTool"
+                  >
+                    <option value="py-spy">py-spy (CPU Sampler — Default)</option>
+                    <option value="memray">memray (Memory / Leak Profiler)</option>
+                  </select>
+                  <div class="flex items-center gap-1.5">
+                    <label for="input-profiler-duration" class="text-[11px] text-slate-500 dark:text-slate-400">Duration (s)</label>
+                    <input
+                      id="input-profiler-duration"
+                      type="number"
+                      min="5"
+                      max="120"
+                      class="h-8 w-20 rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs tabular-nums focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                      x-model.number="profilerDurationS"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    id="btn-capture-profile"
+                    x-bind:disabled="isProfiling"
+                    class="h-8 rounded-md border border-cyan-500/60 bg-cyan-500/15 px-3 text-[11px] font-semibold text-cyan-800 hover:bg-cyan-500/25 disabled:opacity-60 dark:border-[#22D3EE]/60 dark:bg-[#22D3EE]/15 dark:text-[#22D3EE]"
+                    x-on:click="captureProfile()"
+                    x-text="isProfiling ? 'Capturing...' : 'Capture Profile'"
+                  ></button>
+                </div>
+
+                <span
+                  id="profiler-todo-badge"
+                  class="rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 py-1 font-mono text-[10px] text-amber-800 dark:text-[#F59E0B]"
+                >
+                  TODO: Go pprof, Node --cpu-prof, Rust/Java/Ruby profilers planned
+                </span>
               </div>
-              <div class="space-y-1.5">
-                <template x-for="spot in (profile ? profile.hotspots : [])" x-bind:key="spot.function">
-                  <div class="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 font-mono text-xs tabular-nums dark:border-[#1E293B]">
-                    <span class="truncate" x-text="spot.function + ' (' + spot.module + ')'"></span>
-                    <span class="shrink-0 text-[#F59E0B]" x-text="spot.self_pct.toFixed(1) + '% self'"></span>
+              <p class="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                Uses non-privileged <span class="font-mono">py-spy</span> sidecar (<span class="font-mono">cap_add: SYS_PTRACE</span>, zero <span class="font-mono">--privileged</span>) or opt-in <span class="font-mono">memray run</span> Compose override.
+              </p>
+            </div>
+
+            <!-- Interactive Spark-Style Flamegraph Panel (Zero innerHTML / Safe x-for) -->
+            <div class="lp-card rounded-xl p-4" id="flamegraph-panel" x-show="profile">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 class="text-sm font-semibold">Spark-Style Interactive Flamegraph</h2>
+                  <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Click any stack frame to highlight and filter the matching hotspot row below.
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+                  <button
+                    type="button"
+                    x-show="selectedFlameFrame"
+                    id="btn-clear-flame-filter"
+                    class="rounded border border-slate-300 px-2 py-0.5 text-[10px] hover:border-cyan-500 dark:border-[#1E293B]"
+                    x-on:click="clearFlameSelection()"
+                  >
+                    Clear Filter
+                  </button>
+                  <span class="rounded border border-[#22D3EE]/40 bg-[#22D3EE]/10 px-2 py-0.5 text-cyan-800 dark:text-[#22D3EE]" x-text="profile ? profile.tool + ' · ' + profile.duration_s + 's · ' + profile.total_samples + ' samples' : ''"></span>
+                </div>
+              </div>
+
+              <!-- Stacked Frames -->
+              <div class="mt-3 space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-[#1E293B] dark:bg-[#0B0F17]" role="region" aria-label="Interactive CPU/memory flamegraph">
+                <template x-for="(row, rowIdx) in flamegraphRows" x-bind:key="'fg-row-' + rowIdx">
+                  <div class="flex w-full gap-1">
+                    <template x-for="frame in row" x-bind:key="frame.id">
+                      <button
+                        type="button"
+                        class="h-8 min-w-0 truncate rounded border px-1.5 text-left font-mono text-[10px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#22D3EE]"
+                        x-bind:style="'width: ' + frame.width_pct + '%'"
+                        x-bind:class="frame.colorClass + ((selectedFlameFrame && (frame.rawFunction || frame.function) === selectedFlameFrame) ? ' ring-2 ring-white dark:ring-[#22D3EE]' : '')"
+                        x-bind:data-flame-frame="frame.rawFunction || frame.function"
+                        x-bind:title="frame.function + ' | ' + frame.module + ' | self ' + frame.self_pct.toFixed(1) + '% | total ' + frame.total_pct.toFixed(1) + '% | ' + frame.samples + ' samples'"
+                        x-on:mouseenter="hoveredFlameFrame = frame"
+                        x-on:focus="hoveredFlameFrame = frame"
+                        x-on:mouseleave="hoveredFlameFrame = null"
+                        x-on:click="selectFlameFrame(frame)"
+                      >
+                        <span class="truncate" x-text="frame.function + ' (' + frame.total_pct.toFixed(1) + '%)'"></span>
+                      </button>
+                    </template>
                   </div>
                 </template>
+              </div>
+
+              <!-- Hover / Selected Frame Tooltip Readout -->
+              <div
+                id="flamegraph-tooltip"
+                class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-1.5 font-mono text-[11px] tabular-nums dark:border-[#1E293B] dark:bg-[#0B0F17]"
+              >
+                <span
+                  class="truncate text-slate-700 dark:text-slate-200"
+                  x-text="hoveredFlameFrame
+                    ? hoveredFlameFrame.function + ' — ' + hoveredFlameFrame.module
+                    : (selectedFlameFrame ? 'Filtered frame: ' + selectedFlameFrame : 'Hover or click a frame to inspect exact module, self %, total %, and samples.')"
+                ></span>
+                <span
+                  x-show="hoveredFlameFrame"
+                  class="shrink-0 text-cyan-700 dark:text-[#22D3EE]"
+                  x-text="hoveredFlameFrame ? 'self ' + hoveredFlameFrame.self_pct.toFixed(1) + '% · total ' + hoveredFlameFrame.total_pct.toFixed(1) + '% · ' + hoveredFlameFrame.samples + ' samples' : ''"
+                ></span>
+              </div>
+            </div>
+
+            <!-- Top-Function Hotspot Table -->
+            <div class="lp-card rounded-xl p-4" id="hotspot-table-card" x-show="profile">
+              <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-semibold">Top-Function Hotspots</h2>
+                <span class="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400" x-text="visibleHotspots.length + ' frame(s) shown'"></span>
+              </div>
+              <div class="overflow-x-auto rounded-lg border border-slate-200 dark:border-[#1E293B]">
+                <table class="w-full min-w-[600px] border-collapse text-left text-xs">
+                  <thead class="border-b border-slate-200 bg-slate-50 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-400">
+                    <tr>
+                      <th class="px-3 py-2">Function</th>
+                      <th class="px-3 py-2">Module</th>
+                      <th class="px-3 py-2 text-right">Self %</th>
+                      <th class="px-3 py-2 text-right">Total %</th>
+                      <th class="px-3 py-2 text-right">Samples</th>
+                      <th class="px-3 py-2 w-36">Weight</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-200 dark:divide-[#1E293B]">
+                    <template x-for="spot in visibleHotspots" x-bind:key="spot.function">
+                      <tr
+                        class="transition hover:bg-slate-50/70 dark:hover:bg-[#172033]/40"
+                        x-bind:class="selectedFlameFrame === spot.function ? 'bg-[#22D3EE]/10' : ''"
+                        x-bind:data-hotspot-row="spot.function"
+                      >
+                        <td class="px-3 py-2 font-mono text-[11px] font-semibold text-cyan-800 dark:text-[#22D3EE]" x-text="spot.function"></td>
+                        <td class="px-3 py-2 font-mono text-[11px] text-slate-600 dark:text-slate-300" x-text="spot.module"></td>
+                        <td class="px-3 py-2 text-right font-mono text-[11px] font-semibold text-amber-700 tabular-nums dark:text-[#F59E0B]" x-text="spot.self_pct.toFixed(1) + '%'"></td>
+                        <td class="px-3 py-2 text-right font-mono text-[11px] tabular-nums" x-text="spot.total_pct.toFixed(1) + '%'"></td>
+                        <td class="px-3 py-2 text-right font-mono text-[11px] tabular-nums" x-text="spot.samples"></td>
+                        <td class="px-3 py-2">
+                          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-[#1E293B]">
+                            <div
+                              class="h-full rounded-full"
+                              x-bind:class="spot.self_pct >= 20 ? 'bg-[#F59E0B]' : 'bg-[#22D3EE]'"
+                              x-bind:style="'width: ' + Math.min(100, Math.round((spot.total_pct / maxHotspotTotalPct) * 100)) + '%'"
+                            ></div>
+                          </div>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
               </div>
             </div>
           </section>
 
           <!-- 6. Run History -->
-          <section x-show="activeTab === 'history'" x-cloak class="space-y-4">
-            <div class="lp-card rounded-xl p-4">
+          <section x-show="activeTab === 'history'" x-cloak id="view-history" class="space-y-4">
+            <!-- Run A vs. Run B Diff Card -->
+            <div class="lp-card rounded-xl p-4" id="run-diff-card">
+              <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-[#1E293B]">
+                <div>
+                  <h2 class="text-sm font-semibold">Run A vs. Run B Comparison</h2>
+                  <p class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Compare baseline and tuned runs side-by-side. Export offline HTML, Markdown, or JSON reports.
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    id="btn-export-html"
+                    class="h-7 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:border-[#22D3EE]/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                    x-on:click="exportRunReport('html')"
+                  >
+                    Export HTML
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-export-md"
+                    class="h-7 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:border-[#22D3EE]/60 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200"
+                    x-on:click="exportRunReport('markdown')"
+                  >
+                    Export Markdown
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-export-json"
+                    class="h-7 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2.5 text-[11px] font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:border-[#22D3EE]/50 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                    x-on:click="exportRunReport('json')"
+                  >
+                    Export JSON
+                  </button>
+                </div>
+              </div>
+
+              <!-- Selectors -->
+              <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div>
+                  <label for="select-run-a" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Run A (Baseline)</label>
+                  <select
+                    id="select-run-a"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-[11px] dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    x-model="runAId"
+                  >
+                    <template x-for="entry in history" x-bind:key="'a-' + entry.id">
+                      <option x-bind:value="entry.id" x-text="entry.label + ' [' + entry.kind + ']'"></option>
+                    </template>
+                  </select>
+                </div>
+                <div>
+                  <label for="select-run-b" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Run B (Comparison)</label>
+                  <select
+                    id="select-run-b"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-[11px] dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    x-model="runBId"
+                  >
+                    <template x-for="entry in history" x-bind:key="'b-' + entry.id">
+                      <option x-bind:value="entry.id" x-text="entry.label + ' [' + entry.kind + ']'"></option>
+                    </template>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Side-by-Side Diff Table -->
+              <div class="mt-3 overflow-x-auto rounded-lg border border-slate-200 dark:border-[#1E293B]">
+                <table class="w-full min-w-[540px] border-collapse text-left text-xs">
+                  <thead class="border-b border-slate-200 bg-slate-50 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-400">
+                    <tr>
+                      <th class="px-3 py-2">Metric</th>
+                      <th class="px-3 py-2 text-right">Run A</th>
+                      <th class="px-3 py-2 text-right">Run B</th>
+                      <th class="px-3 py-2 text-right">Delta (B - A)</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-200 dark:divide-[#1E293B]">
+                    <template x-for="row in runDiffRows" x-bind:key="row.key">
+                      <tr class="hover:bg-slate-50/70 dark:hover:bg-[#172033]/40">
+                        <td class="px-3 py-2 font-mono text-[11px] font-medium capitalize" x-text="row.label"></td>
+                        <td class="px-3 py-2 text-right font-mono text-[11px] tabular-nums" x-text="row.valA"></td>
+                        <td class="px-3 py-2 text-right font-mono text-[11px] tabular-nums" x-text="row.valB"></td>
+                        <td class="px-3 py-2 text-right font-mono text-[11px] font-semibold tabular-nums" x-bind:class="row.deltaClass" x-text="row.deltaText"></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+              <p x-show="lastExportInfo" id="history-export-status" class="mt-2 font-mono text-[11px] text-emerald-700 dark:text-[#10B981]" x-text="lastExportInfo"></p>
+            </div>
+
+            <!-- Saved Run Snapshot List -->
+            <div class="lp-card rounded-xl p-4" id="history-list-card">
               <div class="mb-3 flex items-center justify-between">
                 <h2 class="text-sm font-semibold">Saved Run Snapshots</h2>
                 <span class="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400" x-text="history.length + ' snapshots'"></span>
               </div>
-              <div class="space-y-2">
-                <template x-for="entry in history" x-bind:key="entry.id">
-                  <div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-[#1E293B]">
-                    <div class="min-w-0">
-                      <div class="font-medium" x-text="entry.label"></div>
-                      <div class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400" x-text="entry.summary"></div>
-                    </div>
-                    <span class="shrink-0 rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] uppercase dark:bg-[#0B0F17]" x-text="entry.kind"></span>
-                  </div>
-                </template>
+              <div class="overflow-x-auto rounded-lg border border-slate-200 dark:border-[#1E293B]">
+                <table class="w-full min-w-[640px] border-collapse text-left text-xs">
+                  <thead class="border-b border-slate-200 bg-slate-50 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-400">
+                    <tr>
+                      <th class="px-3 py-2">Snapshot</th>
+                      <th class="px-3 py-2">Kind</th>
+                      <th class="px-3 py-2">Created</th>
+                      <th class="px-3 py-2">Summary</th>
+                      <th class="px-3 py-2 text-right">Quick Compare</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-200 dark:divide-[#1E293B]">
+                    <template x-for="entry in history" x-bind:key="entry.id">
+                      <tr class="hover:bg-slate-50/70 dark:hover:bg-[#172033]/40">
+                        <td class="px-3 py-2 font-medium" x-text="entry.label"></td>
+                        <td class="px-3 py-2">
+                          <span
+                            class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                            x-bind:class="{
+                              'bg-[#22D3EE]/15 text-cyan-800 dark:text-[#22D3EE]': entry.kind === 'load',
+                              'bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]': entry.kind === 'smoke',
+                              'bg-[#F59E0B]/15 text-amber-800 dark:text-[#F59E0B]': entry.kind === 'profile'
+                            }"
+                            x-text="entry.kind"
+                          ></span>
+                        </td>
+                        <td class="px-3 py-2 font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400" x-text="entry.created_at"></td>
+                        <td class="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300" x-text="entry.summary"></td>
+                        <td class="px-3 py-2 text-right">
+                          <div class="inline-flex gap-1 font-mono text-[10px]">
+                            <button
+                              type="button"
+                              class="rounded border border-slate-300 px-1.5 py-0.5 hover:border-[#22D3EE] dark:border-[#1E293B]"
+                              x-on:click="runAId = entry.id"
+                            >Set A</button>
+                            <button
+                              type="button"
+                              class="rounded border border-slate-300 px-1.5 py-0.5 hover:border-[#22D3EE] dark:border-[#1E293B]"
+                              x-on:click="runBId = entry.id"
+                            >Set B</button>
+                          </div>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
               </div>
             </div>
           </section>

@@ -287,7 +287,7 @@
         isRecording: false,
         isProfiling: false,
         isLoadRunning: false,
-        tutorialsOpen: false,
+        tutorialsOpen: true,
         dismissedTutorials: {},
 
         logsDrawer: {
@@ -340,6 +340,29 @@
 
         // View 8: Demo Apps transient UI state
         launchingDemoId: "",
+
+        // View 4: Load & Breakpoint transient UI state
+        loadShowRpsOverlay: true,
+        expandedFailureId: null,
+        personaDraft: {
+          name: "",
+          flow_id: "",
+          virtual_users: 10,
+          think_time_s: 1.0,
+        },
+        _loadInterval: null,
+        _loadTickCount: 0,
+
+        // View 5: Profiler (Spark) transient UI state
+        profilerTool: "py-spy",
+        profilerDurationS: 20,
+        selectedFlameFrame: null,
+        hoveredFlameFrame: null,
+
+        // View 6: Run History transient UI state
+        runAId: "",
+        runBId: "",
+        lastExportInfo: "",
 
         // View 7: Settings & Env transient UI state
         cpuUnit: "vcpu",
@@ -397,7 +420,25 @@
               this.loadSnapshot && this.loadSnapshot.state === "running"
             );
             this.selectedFlowId = this.flows[0] ? this.flows[0].id : "";
+            this.personaDraft.flow_id = this.flows[0] ? this.flows[0].id : "";
+            if (this.profile) {
+              this.profilerTool = this.profile.tool || "py-spy";
+              this.profilerDurationS = Number(this.profile.duration_s || 20);
+            }
+            if (this.history.length > 0) {
+              this.runAId = this.history[0].id;
+              this.runBId = this.history[1] ? this.history[1].id : this.history[0].id;
+            }
             this.syncSettingsFromProject();
+            window.addEventListener("beforeunload", () => {
+              this._stopMockLoadTicker();
+              if (window.LocalProdCharts && typeof window.LocalProdCharts.dispose === "function") {
+                window.LocalProdCharts.dispose();
+              }
+            });
+            if (this.activeTab === "load") {
+              this.$nextTick(() => this._mountLoadCharts());
+            }
           } catch (err) {
             this.errorMessage = err instanceof Error ? err.message : String(err);
           } finally {
@@ -737,6 +778,9 @@
           if (window.LocalProdTerminal && typeof window.LocalProdTerminal.setTheme === "function") {
             window.LocalProdTerminal.setTheme(this.darkMode);
           }
+          if (window.LocalProdCharts && typeof window.LocalProdCharts.setTheme === "function") {
+            window.LocalProdCharts.setTheme(this.darkMode);
+          }
         },
 
         /**
@@ -751,18 +795,27 @@
          * @param {string} tabId
          */
         selectTab(tabId) {
+          const prevTab = this.activeTab;
           this.activeTab = tabId;
           this.projectSwitcherOpen = false;
+          if (prevTab === "load" && tabId !== "load") {
+            if (window.LocalProdCharts && typeof window.LocalProdCharts.dispose === "function") {
+              window.LocalProdCharts.dispose();
+            }
+          }
+          if (tabId === "load") {
+            this.$nextTick(() => this._mountLoadCharts());
+          }
         },
 
         /**
-         * Toggle contextual tutorials and un-dismiss the current view tutorial when opening.
+         * Toggle contextual tutorials and reset dismissed tutorials when re-opening.
          */
         toggleTutorials() {
           if (this.showTutorialBanner) {
             this.tutorialsOpen = false;
           } else {
-            this.dismissedTutorials[this.activeTab] = false;
+            this.dismissedTutorials = {};
             this.tutorialsOpen = true;
           }
         },
@@ -772,7 +825,6 @@
          */
         dismissCurrentTutorial() {
           this.dismissedTutorials[this.activeTab] = true;
-          this.tutorialsOpen = false;
         },
 
         /**
@@ -969,28 +1021,10 @@
         },
 
         /**
-         * Trigger Python spark-style CPU profiler and open Profiler view.
+         * Trigger Python spark-style CPU/RAM profiler and open Profiler view.
          */
         async runProfile() {
-          if (!this.activeProjectSlug) {
-            return;
-          }
-          this.isProfiling = true;
-          try {
-            const res = await window.LocalProdApi.startProfile(
-              this.activeProjectSlug,
-              "py-spy"
-            );
-            if (res.profile) {
-              this.profile = res.profile;
-            }
-            this.activeTab = "profiler";
-            this.showToast("Captured py-spy CPU profile snapshot.", "cyan");
-          } catch (err) {
-            this.showToast(err instanceof Error ? err.message : String(err), "rose");
-          } finally {
-            this.isProfiling = false;
-          }
+          await this.captureProfile(this.profilerTool || "py-spy");
         },
 
         /**
@@ -1002,9 +1036,20 @@
           }
           try {
             if (this.isLoadRunning) {
+              this._stopMockLoadTicker();
               const res = await window.LocalProdApi.abortLoadTest(this.activeProjectSlug);
               this.loadSnapshot = res.load_snapshot || this.loadSnapshot;
+              if (this.loadSnapshot) {
+                this.loadSnapshot.state = "aborted";
+                this.loadSnapshot.active_vus = 0;
+              }
               this.isLoadRunning = false;
+              if (this.activeTab === "load" && window.LocalProdCharts) {
+                window.LocalProdCharts.update(
+                  (this.loadSnapshot && this.loadSnapshot.series) || [],
+                  this.darkMode
+                );
+              }
               this.showToast("Load test aborted immediately.", "rose");
             } else {
               const res = await window.LocalProdApi.startLoadTest(
@@ -1014,9 +1059,13 @@
               this.loadSnapshot = res.load_snapshot || this.loadSnapshot;
               this.isLoadRunning = true;
               this.activeTab = "load";
+              this._startMockLoadTicker();
+              this.$nextTick(() => this._mountLoadCharts());
               this.showToast("Stage 2 Load Test running — click Abort to halt anytime.", "amber");
             }
           } catch (err) {
+            this._stopMockLoadTicker();
+            this.isLoadRunning = false;
             this.showToast(err instanceof Error ? err.message : String(err), "rose");
           }
         },
@@ -2296,6 +2345,513 @@
             this.showToast(err instanceof Error ? err.message : String(err), "rose");
           } finally {
             this.launchingDemoId = "";
+          }
+        },
+
+        // ---- View 4: Load & Breakpoint, Chart.js & Sample Failure Inspector ----
+
+        /**
+         * Total planned virtual users across configured traffic mix personas.
+         * @returns {number}
+         */
+        get totalPlannedVus() {
+          if (!this.loadConfig || !Array.isArray(this.loadConfig.personas)) {
+            return 0;
+          }
+          return this.loadConfig.personas.reduce(
+            (sum, p) => sum + Math.max(0, Number(p.virtual_users || 0)),
+            0
+          );
+        },
+
+        /**
+         * Mount Chart.js v4 latency and resource charts into View 4 canvases.
+         */
+        _mountLoadCharts() {
+          if (this.activeTab !== "load" || !window.LocalProdCharts) {
+            return;
+          }
+          const series = (this.loadSnapshot && this.loadSnapshot.series) || [];
+          const latCanvas = document.getElementById("chart-load-latency");
+          const resCanvas = document.getElementById("chart-load-resources");
+          window.LocalProdCharts.showRpsOverlay = Boolean(this.loadShowRpsOverlay);
+          if (latCanvas) {
+            window.LocalProdCharts.mountLatencyChart(latCanvas, series, this.darkMode);
+          }
+          if (resCanvas) {
+            window.LocalProdCharts.mountResourceChart(resCanvas, series, this.darkMode);
+          }
+        },
+
+        /**
+         * Toggle RPS dashed overlay curve on the Latency & Throughput chart.
+         */
+        toggleRpsOverlay() {
+          this.loadShowRpsOverlay = !this.loadShowRpsOverlay;
+          if (window.LocalProdCharts && typeof window.LocalProdCharts.setRpsOverlay === "function") {
+            window.LocalProdCharts.setRpsOverlay(this.loadShowRpsOverlay);
+          }
+        },
+
+        /**
+         * Switch load test mode between Traffic Mix and Find My Limit Breakpoint.
+         * @param {"mix"|"breakpoint"} mode
+         */
+        setLoadMode(mode) {
+          if (!this.loadConfig) {
+            return;
+          }
+          this.loadConfig.mode = mode === "breakpoint" ? "breakpoint" : "mix";
+          this.showToast(
+            this.loadConfig.mode === "breakpoint"
+              ? "Mode set to \"Find My Limit\" Breakpoint step-up."
+              : "Mode set to Traffic Mix persona replay.",
+            "cyan"
+          );
+        },
+
+        /**
+         * Resolve human-readable flow name for a persona row.
+         * @param {string} flowId
+         * @returns {string}
+         */
+        flowNameById(flowId) {
+          const found = (this.flows || []).find((f) => f.id === flowId);
+          return found ? found.name : flowId || "—";
+        },
+
+        /**
+         * Append a new virtual-user persona row to loadConfig.personas.
+         */
+        addPersona() {
+          if (!this.loadConfig) {
+            return;
+          }
+          if (!Array.isArray(this.loadConfig.personas)) {
+            this.loadConfig.personas = [];
+          }
+          const name = String(this.personaDraft.name || "").trim();
+          const flowId = this.personaDraft.flow_id || (this.flows[0] ? this.flows[0].id : "");
+          if (!name) {
+            this.showToast("Enter a persona name before adding.", "rose");
+            return;
+          }
+          if (!flowId) {
+            this.showToast("Select a recorded flow for the persona.", "rose");
+            return;
+          }
+          const vus = Math.max(1, Math.min(5000, Number.parseInt(String(this.personaDraft.virtual_users || 10), 10) || 10));
+          const think = Math.max(0, Number.parseFloat(String(this.personaDraft.think_time_s || 1.0)) || 0);
+          this.loadConfig.personas.push({
+            id: "persona-" + Date.now(),
+            name: name,
+            flow_id: flowId,
+            virtual_users: vus,
+            think_time_s: Math.round(think * 10) / 10,
+          });
+          this.personaDraft = {
+            name: "",
+            flow_id: flowId,
+            virtual_users: 10,
+            think_time_s: 1.0,
+          };
+          this.showToast("Added persona '" + name + "' (" + vus + " VUs).", "emerald");
+        },
+
+        /**
+         * Remove a persona row by id from loadConfig.personas.
+         * @param {string} personaId
+         */
+        removePersona(personaId) {
+          if (!this.loadConfig || !Array.isArray(this.loadConfig.personas)) {
+            return;
+          }
+          this.loadConfig.personas = this.loadConfig.personas.filter((p) => p.id !== personaId);
+          this.showToast("Removed persona from traffic mix.", "amber");
+        },
+
+        /**
+         * Stop and clear the live mock load ticker interval immediately.
+         */
+        _stopMockLoadTicker() {
+          if (this._loadInterval !== null) {
+            window.clearInterval(this._loadInterval);
+            this._loadInterval = null;
+          }
+        },
+
+        /**
+         * Drive live deterministic mock chart points and failure samples during ?mock=1 runs.
+         */
+        _startMockLoadTicker() {
+          this._stopMockLoadTicker();
+          this._loadTickCount = 0;
+
+          if (!this.loadSnapshot) {
+            return;
+          }
+          if (!Array.isArray(this.loadSnapshot.series)) {
+            this.loadSnapshot.series = [];
+          }
+          if (!Array.isArray(this.loadSnapshot.failures)) {
+            this.loadSnapshot.failures = [];
+          }
+
+          const pushTick = () => {
+            if (!this.isLoadRunning || !this.loadSnapshot) {
+              this._stopMockLoadTicker();
+              return;
+            }
+            this._loadTickCount += 1;
+            const n = this._loadTickCount;
+            const planned = Math.max(10, this.totalPlannedVus || 45);
+            const activeVus = this.loadConfig && this.loadConfig.mode === "breakpoint"
+              ? planned + n * Math.max(1, Number(this.loadConfig.step_users || 10))
+              : Math.min(planned, Math.round(planned * (0.55 + 0.08 * n)));
+            const sec = 40 + n * 5;
+            const label = "00:" + (sec < 10 ? "0" + sec : String(sec));
+            const p50 = Math.round(44 + n * 3.5 + (n % 2 === 0 ? 4 : -2));
+            const p95 = Math.round(280 + n * 38);
+            const p99 = Math.round(p95 * 1.65);
+            const rps = Math.round((118 + n * 9.5) * 10) / 10;
+            const cpu = Math.round((28 + n * 2.1) * 10) / 10;
+            const ram = Math.round(1340 + n * 48);
+            const errRate = Math.round((1.1 + n * 0.25) * 10) / 10;
+
+            this.loadSnapshot.series.push({
+              t: label,
+              p50: p50,
+              p95: p95,
+              p99: p99,
+              rps: rps,
+              cpu: cpu,
+              ram: ram,
+            });
+            if (this.loadSnapshot.series.length > 14) {
+              this.loadSnapshot.series.shift();
+            }
+
+            this.loadSnapshot.rps = rps;
+            this.loadSnapshot.p50_ms = p50;
+            this.loadSnapshot.p95_ms = p95;
+            this.loadSnapshot.p99_ms = p99;
+            this.loadSnapshot.error_rate_pct = errRate;
+            this.loadSnapshot.active_vus = activeVus;
+            this.loadSnapshot.cpu_pct = cpu;
+            this.loadSnapshot.ram_mb = ram;
+            this.loadSnapshot.worker_starvation =
+              (p50 > 0 && p95 / p50 >= 5) || (errRate > 1.0 && cpu < 40 && ram < 1638);
+
+            // Append a redacted failure sample on ticks 1 and 4 so users can inspect immediately.
+            if (n === 1 || n === 4) {
+              const code = n === 1 ? 502 : 504;
+              this.loadSnapshot.failures.unshift({
+                id: "fail-live-" + Date.now() + "-" + n,
+                timestamp: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+                method: n === 1 ? "GET" : "POST",
+                path: n === 1 ? "/search/?query=parity" : "/admin/images/multiple/add/",
+                status_code: code,
+                latency_ms: n === 1 ? p99 + 112 : 10004.2,
+                error: code === 502 ? "Bad Gateway" : "Gateway Timeout",
+                redacted_snippet:
+                  "worker queue saturated (Authorization: [REDACTED], Cookie: [REDACTED], X-CSRFToken: {{csrf_token}})",
+              });
+              if (this.loadSnapshot.failures.length > 12) {
+                this.loadSnapshot.failures.pop();
+              }
+            }
+
+            if (this.activeTab === "load" && window.LocalProdCharts) {
+              window.LocalProdCharts.update(this.loadSnapshot.series, this.darkMode);
+            }
+
+            if (n >= 12) {
+              this._stopMockLoadTicker();
+              this.isLoadRunning = false;
+              this.loadSnapshot.state = "completed";
+              this.showToast("Mock load test completed (" + label + ").", "emerald");
+            }
+          };
+
+          // Emit an immediate first tick so live charts and failure samples update right away.
+          pushTick();
+          this._loadInterval = window.setInterval(pushTick, 1200);
+        },
+
+        /**
+         * Toggle expand/collapse on a Sample Failure Inspector item.
+         * @param {string} failId
+         */
+        toggleFailureSample(failId) {
+          this.expandedFailureId = this.expandedFailureId === failId ? null : failId;
+        },
+
+        /**
+         * Semantic badge classes for HTTP failure status codes.
+         * @param {number} code
+         * @returns {string}
+         */
+        failureStatusBadgeClass(code) {
+          const num = Number(code || 0);
+          if (num === 504 || num === 413) {
+            return "border-[#F59E0B]/50 bg-[#F59E0B]/15 text-amber-800 dark:text-[#F59E0B]";
+          }
+          if (num >= 500) {
+            return "border-[#F43F5E]/50 bg-[#F43F5E]/15 text-rose-800 dark:text-[#F43F5E]";
+          }
+          return "border-slate-300 bg-slate-100 text-slate-700 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300";
+        },
+
+        // ---- View 5: Spark-Style Profiler (py-spy / memray) ----
+
+        /**
+         * Trigger a CPU (py-spy) or memory (memray) profile capture via apiClient.
+         * @param {"py-spy"|"memray"} [overrideTool]
+         */
+        async captureProfile(overrideTool) {
+          if (!this.activeProjectSlug) {
+            return;
+          }
+          const tool = overrideTool === "memray" ? "memray" : (overrideTool === "py-spy" ? "py-spy" : this.profilerTool);
+          const duration = Math.max(5, Math.min(120, Number.parseInt(String(this.profilerDurationS || 20), 10) || 20));
+          this.profilerTool = tool;
+          this.profilerDurationS = duration;
+          this.isProfiling = true;
+          try {
+            const res = await window.LocalProdApi.startProfile(
+              this.activeProjectSlug,
+              tool,
+              duration
+            );
+            if (res.profile) {
+              this.profile = res.profile;
+            }
+            this.selectedFlameFrame = null;
+            this.activeTab = "profiler";
+            this.showToast(
+              "Captured " + tool + " profile (" + duration + "s, " + (this.profile ? this.profile.total_samples : 0) + " samples).",
+              tool === "memray" ? "amber" : "cyan"
+            );
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          } finally {
+            this.isProfiling = false;
+          }
+        },
+
+        /**
+         * Build safe, CSP-compliant multi-level Spark flamegraph rows without innerHTML.
+         * @returns {Array<Array<object>>}
+         */
+        get flamegraphRows() {
+          const spots = (this.profile && Array.isArray(this.profile.hotspots))
+            ? this.profile.hotspots
+            : [];
+          const totalSamples = (this.profile && this.profile.total_samples) || 1;
+          const colors = [
+            "bg-[#22D3EE]/80 hover:bg-[#22D3EE] text-slate-950 border-[#22D3EE]",
+            "bg-[#10B981]/80 hover:bg-[#10B981] text-slate-950 border-[#10B981]",
+            "bg-[#F59E0B]/85 hover:bg-[#F59E0B] text-slate-950 border-[#F59E0B]",
+            "bg-[#F43F5E]/80 hover:bg-[#F43F5E] text-white border-[#F43F5E]",
+            "bg-sky-400/80 hover:bg-sky-400 text-slate-950 border-sky-400",
+          ];
+          const rootLabel = this.profile && this.profile.tool === "memray"
+            ? "root (Python allocator)"
+            : "root (gunicorn worker)";
+          const rows = [
+            [
+              {
+                id: "frame-root",
+                function: rootLabel,
+                module: "all captured stacks",
+                self_pct: 0.0,
+                total_pct: 100.0,
+                samples: totalSamples,
+                width_pct: 100,
+                colorClass: "bg-slate-300 text-slate-900 border-slate-400 dark:bg-[#1E293B] dark:text-slate-100 dark:border-slate-600",
+              },
+            ],
+          ];
+
+          const sumTotal = spots.reduce((acc, s) => acc + Number(s.total_pct || 0), 0) || 100;
+          const level1 = spots.map((spot, idx) => ({
+            id: "frame-l1-" + idx,
+            function: spot.function,
+            module: spot.module,
+            self_pct: Number(spot.self_pct || 0),
+            total_pct: Number(spot.total_pct || 0),
+            samples: Number(spot.samples || 0),
+            width_pct: Math.max(8, Math.round((Number(spot.total_pct || 0) / sumTotal) * 1000) / 10),
+            colorClass: colors[idx % colors.length],
+          }));
+          if (level1.length > 0) {
+            rows.push(level1);
+          }
+
+          // Second flame depth representing exclusive self time inside top hotspots.
+          const level2 = spots.slice(0, 4).map((spot, idx) => ({
+            id: "frame-l2-" + idx,
+            function: spot.function + " [self]",
+            rawFunction: spot.function,
+            module: spot.module,
+            self_pct: Number(spot.self_pct || 0),
+            total_pct: Number(spot.total_pct || 0),
+            samples: Number(spot.samples || 0),
+            width_pct: Math.max(10, Math.round((Number(spot.self_pct || 0) / sumTotal) * 1000) / 10),
+            colorClass: colors[(idx + 2) % colors.length],
+          }));
+          if (level2.length > 0) {
+            rows.push(level2);
+          }
+          return rows;
+        },
+
+        /**
+         * Select/toggle a flamegraph frame to highlight/filter the matching hotspot row.
+         * @param {object} frame
+         */
+        selectFlameFrame(frame) {
+          if (!frame || frame.id === "frame-root") {
+            this.selectedFlameFrame = null;
+            return;
+          }
+          const target = frame.rawFunction || frame.function;
+          this.selectedFlameFrame = this.selectedFlameFrame === target ? null : target;
+        },
+
+        /**
+         * Clear active flamegraph frame filter.
+         */
+        clearFlameSelection() {
+          this.selectedFlameFrame = null;
+        },
+
+        /**
+         * Hotspot table rows filtered when a flamegraph frame is clicked.
+         * @returns {object[]}
+         */
+        get visibleHotspots() {
+          const spots = (this.profile && Array.isArray(this.profile.hotspots))
+            ? this.profile.hotspots
+            : [];
+          if (!this.selectedFlameFrame) {
+            return spots;
+          }
+          return spots.filter((s) => s.function === this.selectedFlameFrame);
+        },
+
+        /**
+         * Maximum total_pct across hotspots for scaling table progress bars.
+         * @returns {number}
+         */
+        get maxHotspotTotalPct() {
+          const spots = (this.profile && Array.isArray(this.profile.hotspots))
+            ? this.profile.hotspots
+            : [];
+          if (spots.length === 0) {
+            return 100;
+          }
+          return Math.max(1, ...spots.map((s) => Number(s.total_pct || 0)));
+        },
+
+        // ---- View 6: Run History, Run A vs. Run B Diff & Exports ----
+
+        /**
+         * Selected Run A snapshot entry.
+         * @returns {object|null}
+         */
+        get runA() {
+          return (this.history || []).find((h) => h.id === this.runAId) || this.history[0] || null;
+        },
+
+        /**
+         * Selected Run B snapshot entry.
+         * @returns {object|null}
+         */
+        get runB() {
+          return (this.history || []).find((h) => h.id === this.runBId) || this.history[1] || this.history[0] || null;
+        },
+
+        /**
+         * Computed side-by-side comparison rows between Run A and Run B with semantic coloring.
+         * @returns {Array<object>}
+         */
+        get runDiffRows() {
+          const metricsA = (this.runA && this.runA.metrics) || {};
+          const metricsB = (this.runB && this.runB.metrics) || {};
+          const keys = Array.from(new Set(Object.keys(metricsA).concat(Object.keys(metricsB))));
+          const lowerIsBetter = new Set(["p50_ms", "p95_ms", "p99_ms", "error_rate_pct", "failed", "warnings"]);
+          const higherIsBetter = new Set(["rps", "passed"]);
+
+          return keys.map((key) => {
+            const rawA = Object.prototype.hasOwnProperty.call(metricsA, key) ? metricsA[key] : null;
+            const rawB = Object.prototype.hasOwnProperty.call(metricsB, key) ? metricsB[key] : null;
+            const valA = rawA === null ? "—" : String(rawA);
+            const valB = rawB === null ? "—" : String(rawB);
+            let deltaText = "—";
+            let deltaClass = "text-slate-500 dark:text-slate-400";
+
+            if (typeof rawA === "number" && typeof rawB === "number") {
+              const diff = Math.round((rawB - rawA) * 100) / 100;
+              if (diff === 0) {
+                deltaText = "0";
+                deltaClass = "text-slate-500 dark:text-slate-400";
+              } else {
+                const sign = diff > 0 ? "+" : "";
+                deltaText = sign + String(diff);
+                if (lowerIsBetter.has(key)) {
+                  deltaClass = diff < 0
+                    ? "text-emerald-700 dark:text-[#10B981]"
+                    : "text-rose-700 dark:text-[#F43F5E]";
+                } else if (higherIsBetter.has(key)) {
+                  deltaClass = diff > 0
+                    ? "text-emerald-700 dark:text-[#10B981]"
+                    : "text-rose-700 dark:text-[#F43F5E]";
+                } else {
+                  deltaClass = "text-cyan-700 dark:text-[#22D3EE]";
+                }
+              }
+            }
+
+            return {
+              key: key,
+              label: key.replace(/_/g, " "),
+              valA: valA,
+              valB: valB,
+              deltaText: deltaText,
+              deltaClass: deltaClass,
+            };
+          });
+        },
+
+        /**
+         * Export the active Run A vs. Run B diff offline as HTML, Markdown, or JSON Blob download.
+         * @param {"html"|"markdown"|"json"} format
+         */
+        async exportRunReport(format) {
+          const slug = this.activeProjectSlug || "project";
+          const runId = this.runA ? this.runA.id : "snapshot";
+          try {
+            const report = await window.LocalProdApi.exportRunReport(slug, runId, format, {
+              runA: this.runA,
+              runB: this.runB,
+              diffRows: this.runDiffRows,
+            });
+            const blob = new Blob([report.content], { type: report.mime_type || "text/plain" });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement("a");
+            anchor.href = url;
+            anchor.download = report.filename || ("localprod-report." + format);
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 500);
+
+            this.lastExportInfo =
+              "Exported " + report.filename + " (" + String(report.format).toUpperCase() + ", offline Blob).";
+            this.showToast(this.lastExportInfo, "emerald");
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
           }
         },
 

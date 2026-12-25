@@ -236,20 +236,24 @@
      * Trigger a Python spark-style CPU (py-spy) or memory (memray) profile run.
      * @param {string} slug
      * @param {"py-spy"|"memray"} [tool="py-spy"]
+     * @param {number} [durationS=20]
      * @returns {Promise<object>}
      */
-    async startProfile(slug, tool) {
+    async startProfile(slug, tool, durationS) {
       const selectedTool = tool === "memray" ? "memray" : "py-spy";
+      const parsedDuration = Math.max(5, Math.min(120, Number.parseInt(String(durationS || 20), 10) || 20));
       return this._request(
         "/api/projects/" + encodeURIComponent(slug) + "/profile",
         {
           method: "POST",
           headers: this._buildHeaders(true),
-          body: JSON.stringify({ tool: selectedTool }),
+          body: JSON.stringify({ tool: selectedTool, duration_s: parsedDuration }),
         },
         (state) => {
           state.profile.tool = selectedTool;
+          state.profile.duration_s = parsedDuration;
           state.profile.status = "completed";
+          state.profile.total_samples = Math.max(400, parsedDuration * (selectedTool === "memray" ? 72 : 99));
           return {
             slug: slug,
             profile: deepClone(state.profile),
@@ -888,6 +892,173 @@
             demo: deepClone(demo),
             switched_slug: matchedSlug,
             status: "launched_preview",
+          };
+        }
+      );
+    }
+
+    /**
+     * Compare two saved run snapshots side-by-side (Run A vs. Run B).
+     * @param {string} slug
+     * @param {string} runAId
+     * @param {string} runBId
+     * @returns {Promise<object>}
+     */
+    async compareRuns(slug, runAId, runBId) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/history/compare",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify({ run_a_id: runAId, run_b_id: runBId }),
+        },
+        (state) => {
+          const entries = state.history || [];
+          const runA = entries.find((item) => item.id === runAId) || null;
+          const runB = entries.find((item) => item.id === runBId) || null;
+          const metricsA = (runA && runA.metrics) || {};
+          const metricsB = (runB && runB.metrics) || {};
+          const keys = Array.from(new Set(Object.keys(metricsA).concat(Object.keys(metricsB))));
+          const rows = keys.map((key) => {
+            const valA = Object.prototype.hasOwnProperty.call(metricsA, key) ? metricsA[key] : null;
+            const valB = Object.prototype.hasOwnProperty.call(metricsB, key) ? metricsB[key] : null;
+            const delta =
+              typeof valA === "number" && typeof valB === "number"
+                ? Math.round((valB - valA) * 100) / 100
+                : null;
+            return { key: key, val_a: valA, val_b: valB, delta: delta };
+          });
+          return {
+            slug: slug,
+            run_a: runA ? deepClone(runA) : null,
+            run_b: runB ? deepClone(runB) : null,
+            rows: rows,
+          };
+        }
+      );
+    }
+
+    /**
+     * Export a run snapshot or Run A vs. Run B comparison as offline HTML, Markdown, or JSON.
+     * @param {string} slug
+     * @param {string} runId
+     * @param {"html"|"markdown"|"json"} format
+     * @param {object} [context]
+     * @returns {Promise<object>}
+     */
+    async exportRunReport(slug, runId, format, context) {
+      const normalized =
+        format === "html" || format === "markdown" ? format : "json";
+      const safeSlug = String(slug || "project").replace(/[^a-z0-9_-]/gi, "-");
+      const safeRunId = String(runId || "run").replace(/[^a-z0-9_-]/gi, "-");
+      const ext = normalized === "markdown" ? "md" : normalized;
+      const filename = "localprod-" + safeSlug + "-" + safeRunId + "." + ext;
+
+      const escapeHtml = (raw) =>
+        String(raw === null || raw === undefined ? "" : raw)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/history/export",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true),
+          body: JSON.stringify({ run_id: runId, format: normalized }),
+        },
+        (state) => {
+          const entries = state.history || [];
+          const runA =
+            (context && context.runA) ||
+            entries.find((item) => item.id === runId) ||
+            entries[0] ||
+            null;
+          const runB = (context && context.runB) || null;
+          const diffRows = (context && Array.isArray(context.diffRows)) ? context.diffRows : [];
+
+          const payload = {
+            project_slug: slug,
+            exported_at: new Date().toISOString(),
+            run_a: runA ? deepClone(runA) : null,
+            run_b: runB ? deepClone(runB) : null,
+            diff: deepClone(diffRows),
+          };
+
+          if (normalized === "json") {
+            return {
+              slug: slug,
+              run_id: runId,
+              format: "json",
+              filename: filename,
+              mime_type: "application/json",
+              content: JSON.stringify(payload, null, 2),
+            };
+          }
+
+          if (normalized === "markdown") {
+            const lines = [
+              "# LocalProd Run Comparison Report",
+              "",
+              "- **Project:** `" + safeSlug + "`",
+              "- **Exported:** `" + payload.exported_at + "`",
+              "- **Run A:** " + (runA ? runA.label : "—"),
+              "- **Run B:** " + (runB ? runB.label : "—"),
+              "",
+              "| Metric | Run A | Run B | Delta (B - A) |",
+              "| :--- | ---: | ---: | ---: |",
+            ];
+            diffRows.forEach((row) => {
+              lines.push(
+                "| `" + row.label + "` | " + row.valA + " | " + row.valB + " | " + row.deltaText + " |"
+              );
+            });
+            return {
+              slug: slug,
+              run_id: runId,
+              format: "markdown",
+              filename: filename,
+              mime_type: "text/markdown;charset=utf-8",
+              content: lines.join("\n"),
+            };
+          }
+
+          const htmlRows = diffRows
+            .map(
+              (row) =>
+                "<tr><td>" +
+                escapeHtml(row.label) +
+                "</td><td>" +
+                escapeHtml(row.valA) +
+                "</td><td>" +
+                escapeHtml(row.valB) +
+                "</td><td>" +
+                escapeHtml(row.deltaText) +
+                "</td></tr>"
+            )
+            .join("\n");
+          const htmlDoc =
+            "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">" +
+            "<title>LocalProd Report - " + escapeHtml(safeSlug) + "</title>" +
+            "<style>body{font-family:ui-monospace,monospace;background:#0B0F17;color:#F1F5F9;padding:24px;}" +
+            "table{border-collapse:collapse;width:100%;max-width:780px;}th,td{border:1px solid #1E293B;padding:8px 10px;text-align:left;}" +
+            "th{background:#121826;color:#22D3EE;}</style></head><body>" +
+            "<h1>LocalProd Run Report</h1>" +
+            "<p>Project: " + escapeHtml(safeSlug) + " | Exported: " + escapeHtml(payload.exported_at) + "</p>" +
+            "<p><strong>Run A:</strong> " + escapeHtml(runA ? runA.label : "—") +
+            " &nbsp; | &nbsp; <strong>Run B:</strong> " + escapeHtml(runB ? runB.label : "—") + "</p>" +
+            "<table><thead><tr><th>Metric</th><th>Run A</th><th>Run B</th><th>Delta (B - A)</th></tr></thead><tbody>" +
+            htmlRows +
+            "</tbody></table></body></html>";
+          return {
+            slug: slug,
+            run_id: runId,
+            format: "html",
+            filename: filename,
+            mime_type: "text/html;charset=utf-8",
+            content: htmlDoc,
           };
         }
       );
