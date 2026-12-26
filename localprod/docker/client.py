@@ -512,6 +512,8 @@ class DockerManager:
         lan_ip: str | None = None,
         profiles: list[str] | None = None,
         toxiproxy_admin_port: int | None = None,
+        mailpit_smtp_port: int | None = None,
+        mailpit_web_port: int | None = None,
     ) -> list[ServiceState]:
         """Render runtime Compose/Caddy configs, launch stack (`up -d`), and return telemetry."""
         if (
@@ -565,6 +567,8 @@ class DockerManager:
             env_secrets_path=f"../{ENV_SECRETS_FILENAME}",
             enable_global_pki=(pki_volume == DEFAULT_PKI_VOLUME),
             toxiproxy_admin_port=toxiproxy_admin_port,
+            mailpit_smtp_port=mailpit_smtp_port,
+            mailpit_web_port=mailpit_web_port,
         )
 
         compose_cmd = self.resolve_compose_cmd()

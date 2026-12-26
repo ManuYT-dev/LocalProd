@@ -1264,19 +1264,122 @@
     }
 
     /**
-     * Dynamically toggle Mailpit SMTP Chaos mode without restarting the container.
+     * Inspect active Celery or RQ tasks running inside the project's worker container.
      * @param {string} slug
-     * @param {boolean} enabled
+     * @param {{kind?: "auto"|"celery"|"rq", celeryApp?: string, redisUrl?: string}} [options]
      * @returns {Promise<object>}
      */
-    async toggleMailpitChaos(slug, enabled) {
-      const active = Boolean(enabled);
+    async inspectWorkerActive(slug, options) {
+      const opts = options || {};
+      const params = new URLSearchParams();
+      if (opts.kind) {
+        params.set("kind", String(opts.kind));
+      }
+      if (typeof opts.celeryApp === "string" && opts.celeryApp.trim()) {
+        params.set("celery_app", opts.celeryApp.trim());
+      }
+      if (typeof opts.redisUrl === "string" && opts.redisUrl.trim()) {
+        params.set("redis_url", opts.redisUrl.trim());
+      }
+      const query = params.toString() ? "?" + params.toString() : "";
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/worker/inspect" + query,
+        { method: "GET", headers: this._buildHeaders(false) },
+        () => ({
+          slug: slug,
+          kind: "celery",
+          active_tasks: [
+            {
+              worker: "celery@localprod",
+              id: "tsk-84a2f1",
+              name: "wagtail.images.generate_rendition",
+              state: "active",
+            },
+          ],
+          raw_summary: "Celery reported 1 active task(s).",
+          recommendations: {
+            task_serializer: "json",
+            result_serializer: "json",
+            accept_content: ["json"],
+            worker_max_tasks_per_child: 200,
+            broker_url: "redis://redis:6379/0",
+            result_backend: "redis://redis:6379/1",
+            celery_beat_todo: "TODO: Celery Beat scheduler not yet implemented",
+          },
+        }),
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * List captured emails from the project's Mailpit SMTP sink.
+     * @param {string} slug
+     * @param {number} [limit=50]
+     * @returns {Promise<object>}
+     */
+    async getMailpitMessages(slug, limit) {
+      const safeLimit = Math.max(1, Math.min(500, Number.parseInt(String(limit || 50), 10) || 50));
+      return this._request(
+        "/api/projects/" +
+          encodeURIComponent(slug) +
+          "/mailpit/messages?limit=" +
+          encodeURIComponent(String(safeLimit)),
+        { method: "GET", headers: this._buildHeaders(false) },
+        () => ({
+          slug: slug,
+          total: 0,
+          count: 0,
+          messages: [],
+          raw: { total: 0, count: 0, messages: [] },
+        }),
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Delete all captured messages from the project's Mailpit inbox.
+     * @param {string} slug
+     * @returns {Promise<{slug: string, cleared: boolean}>}
+     */
+    async clearMailpitMessages(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/mailpit/messages",
+        {
+          method: "DELETE",
+          headers: this._buildHeaders(false, true),
+        },
+        () => ({ slug: slug, cleared: true }),
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Dynamically configure Mailpit SMTP Chaos via PUT /api/v1/chaos without container restart.
+     * @param {string} slug
+     * @param {object} config
+     * @returns {Promise<object>}
+     */
+    async setMailpitChaos(slug, config) {
+      const opts = config || {};
+      const active = Boolean(opts.enabled);
+      const bodyPayload = {
+        enabled: active,
+        sender_code: opts.sender_code !== undefined ? Number(opts.sender_code) : 451,
+        sender_probability:
+          opts.sender_probability !== undefined ? Number(opts.sender_probability) : 100,
+        recipient_code: opts.recipient_code !== undefined ? Number(opts.recipient_code) : 0,
+        recipient_probability:
+          opts.recipient_probability !== undefined ? Number(opts.recipient_probability) : 0,
+        auth_code: opts.auth_code !== undefined ? Number(opts.auth_code) : 0,
+        auth_probability:
+          opts.auth_probability !== undefined ? Number(opts.auth_probability) : 0,
+      };
       return this._request(
         "/api/projects/" + encodeURIComponent(slug) + "/mailpit/chaos",
         {
-          method: "POST",
-          headers: this._buildHeaders(true),
-          body: JSON.stringify({ enabled: active }),
+          method: "PUT",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(bodyPayload),
         },
         (state) => {
           if (!state.logs[slug]) {
@@ -1295,10 +1398,35 @@
           return {
             slug: slug,
             chaos_enabled: active,
+            config: {
+              Sender: {
+                ErrorCode: active ? bodyPayload.sender_code : 0,
+                Probability: active ? bodyPayload.sender_probability : 0,
+              },
+              Recipient: {
+                ErrorCode: active ? bodyPayload.recipient_code : 0,
+                Probability: active ? bodyPayload.recipient_probability : 0,
+              },
+              Authentication: {
+                ErrorCode: active ? bodyPayload.auth_code : 0,
+                Probability: active ? bodyPayload.auth_probability : 0,
+              },
+            },
             logs: deepClone(state.logs[slug].mailpit),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
+    }
+
+    /**
+     * Dynamically toggle Mailpit SMTP Chaos mode without restarting the container.
+     * @param {string} slug
+     * @param {boolean} enabled
+     * @returns {Promise<object>}
+     */
+    async toggleMailpitChaos(slug, enabled) {
+      return this.setMailpitChaos(slug, { enabled: Boolean(enabled) });
     }
 
     /**
