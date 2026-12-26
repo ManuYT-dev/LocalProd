@@ -512,7 +512,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/recorder",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify({ active: Boolean(active) }),
         },
         (state) => {
@@ -521,7 +521,8 @@
             recording: Boolean(active),
             flows: deepClone(state.flows),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 

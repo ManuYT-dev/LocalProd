@@ -1052,6 +1052,13 @@
             if (res.flows) {
               this.flows = res.flows;
             }
+            if (!this.isRecording && res.flow && res.flow.id) {
+              this.selectedFlowId = res.flow.id;
+            }
+            if (!this.isRecording && res.review) {
+              this.redactionReview = res.review;
+              this.redactionModalOpen = true;
+            }
             this.showToast(
               this.isRecording
                 ? "Recording traffic via ASGI proxy sidecar (pre-disk scrubbing active)."

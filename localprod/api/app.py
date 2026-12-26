@@ -19,6 +19,7 @@ from localprod.api.routes.detect import router as detect_router
 from localprod.api.routes.docker import router as docker_router
 from localprod.api.routes.profiles import router as profiles_router
 from localprod.api.routes.projects import router as projects_router
+from localprod.api.routes.recorder import router as recorder_router
 from localprod.api.routes.services import router as services_router
 from localprod.api.routes.shell import router as shell_router
 from localprod.api.routes.smoke import router as smoke_router
@@ -240,6 +241,7 @@ def create_app(
     fastapi_app.include_router(config_router)
     fastapi_app.include_router(docker_router)
     fastapi_app.include_router(profiles_router)
+    fastapi_app.include_router(recorder_router)
     fastapi_app.include_router(services_router)
     fastapi_app.include_router(shell_router)
     fastapi_app.include_router(smoke_router)

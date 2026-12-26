@@ -13,6 +13,10 @@ from localprod.config.caddy import render_caddyfile, validate_fake_domain
 from localprod.config.paths import safe_join, validate_slug
 from localprod.config.store import validate_env_key, validate_env_value
 from localprod.models import ProjectConfig, ResourceLimits
+from localprod.recorder.sidecar_script import (
+    RECORDER_SIDECAR_FILENAME,
+    write_recorder_sidecar_script,
+)
 
 CADDY_IMAGE: Final[str] = "caddy:2.9-alpine"
 POSTGRES_IMAGE: Final[str] = "postgres:16-alpine"
@@ -321,14 +325,22 @@ def build_compose_dict(
         )
         services["recorder"] = {
             "image": RECORDER_IMAGE,
+            "command": ["python", f"/recorder/{RECORDER_SIDECAR_FILENAME}"],
             "extra_hosts": [HOST_GATEWAY_ENTRY],
             "expose": ["8788"],
             "environment": {
                 "LOCALPROD_UPSTREAM": recorder_upstream,
                 "LOCALPROD_RECORDER_PORT": "8788",
+                "LOCALPROD_RECORDINGS_DIR": "/recordings/files",
+                "PYTHONUNBUFFERED": "1",
             },
+            "volumes": [
+                f"./{RECORDER_SIDECAR_FILENAME}:/recorder/{RECORDER_SIDECAR_FILENAME}:ro",
+                "recorder_files:/recordings/files",
+            ],
             "networks": [DEFAULT_NETWORK_NAME],
         }
+        volumes["recorder_files"] = {}
 
     return {
         "services": services,
@@ -433,7 +445,10 @@ def write_runtime_configs(
     with compose_out.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(compose_text)
 
-    return {
+    written: dict[str, Path] = {
         "caddyfile": caddyfile_out,
         "compose": compose_out,
     }
+    if any(str(p).strip().lower() == "recorder" for p in project.profiles):
+        written["recorder_script"] = write_recorder_sidecar_script(resolved_dir)
+    return written
