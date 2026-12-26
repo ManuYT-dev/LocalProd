@@ -9,11 +9,11 @@ import ssl
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
 
+from localprod.audit.transport import LocalProdLoopbackTransport
 from localprod.config.store import ProjectStore
 from localprod.docker.client import DockerError, DockerManager
 from localprod.docker.ssl_ca import (
@@ -28,33 +28,6 @@ pytestmark = pytest.mark.docker
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 MINIMAL_APP_DIR = REPO_ROOT / "tests" / "fixtures" / "minimal_app"
-
-
-class _LoopbackSniTransport(httpx.HTTPTransport):
-    """Custom `httpx` transport routing a fake `.internal` host to `127.0.0.1` with proper SNI."""
-
-    def __init__(self, target_domain: str, connect_ip: str = "127.0.0.1", **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self._target_domain = target_domain
-        self._connect_ip = connect_ip
-
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        """Rewrite TCP destination to loopback while preserving TLS SNI and `Host` header."""
-        if request.url.host == self._target_domain:
-            rewritten_url = request.url.copy_with(host=self._connect_ip)
-            headers = request.headers.copy()
-            headers["host"] = self._target_domain
-            extensions = dict(request.extensions)
-            extensions["sni_hostname"] = self._target_domain.encode("ascii")
-            rewritten = httpx.Request(
-                method=request.method,
-                url=rewritten_url,
-                headers=headers,
-                content=request.content,
-                extensions=extensions,
-            )
-            return super().handle_request(rewritten)
-        return super().handle_request(request)
 
 
 def _pick_ephemeral_port(preferred: int) -> int:
@@ -121,7 +94,7 @@ def _wait_for_verified_tls_health(
 
     while time.monotonic() < deadline:
         try:
-            transport = _LoopbackSniTransport(
+            transport = LocalProdLoopbackTransport(
                 target_domain=domain,
                 connect_ip="127.0.0.1",
                 verify=ssl_ctx,

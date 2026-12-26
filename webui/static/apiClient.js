@@ -459,19 +459,46 @@
     /**
      * Run Stage 1 Smoke & Security checks for the target project.
      * @param {string} slug
+     * @param {{http_port?: number, https_port?: number, run_playwright_check?: boolean, static_path?: string, upload_path?: string}} [options]
      * @returns {Promise<object>}
      */
-    async runSmokeTest(slug) {
-      return this._request(
+    async runSmokeTest(slug, options) {
+      const opts = options || {};
+      const payload = {};
+      if (typeof opts.http_port === "number" && Number.isFinite(opts.http_port)) {
+        payload.http_port = Math.trunc(opts.http_port);
+      }
+      if (typeof opts.https_port === "number" && Number.isFinite(opts.https_port)) {
+        payload.https_port = Math.trunc(opts.https_port);
+      }
+      if (typeof opts.run_playwright_check === "boolean") {
+        payload.run_playwright_check = opts.run_playwright_check;
+      }
+      if (typeof opts.static_path === "string" && opts.static_path.trim()) {
+        payload.static_path = opts.static_path.trim();
+      }
+      if (typeof opts.upload_path === "string" && opts.upload_path.trim()) {
+        payload.upload_path = opts.upload_path.trim();
+      }
+      const res = await this._request(
         "/api/projects/" + encodeURIComponent(slug) + "/smoke",
-        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(payload),
+        },
         (state) => {
           return {
             slug: slug,
             smoke_checks: deepClone(state.smoke_checks),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
+      if (res && Array.isArray(res.checks) && !Array.isArray(res.smoke_checks)) {
+        return Object.assign({}, res, { smoke_checks: res.checks });
+      }
+      return res;
     }
 
     /**

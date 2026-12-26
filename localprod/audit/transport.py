@@ -1,0 +1,113 @@
+"""Reusable in-client loopback HTTP/HTTPS SNI transport for zero-mutation verification."""
+
+from __future__ import annotations
+
+import ssl
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+
+def _validate_port(port: int, name: str) -> int:
+    """Validate a TCP port number in `[1, 65535]`."""
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise ValueError(f"Invalid {name}: {port!r} (expected 1..65535)")
+    return port
+
+
+def _normalize_target_domain(domain: str) -> str:
+    """Normalize and reject malformed or header-injectable target hostnames."""
+    if not isinstance(domain, str):
+        raise ValueError(f"Invalid target domain: {domain!r}")
+    clean = domain.strip().lower()
+    if not clean or any(ch in clean for ch in ("\r", "\n", "\x00", " ", "\t", "/", "\\", ":")):
+        raise ValueError(f"Invalid target domain: {domain!r}")
+    try:
+        clean.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"Target domain must be ASCII hostname: {domain!r}") from exc
+    return clean
+
+
+class LocalProdLoopbackTransport(httpx.HTTPTransport):
+    """Route a private target domain to loopback while preserving `Host` and TLS SNI."""
+
+    def __init__(
+        self,
+        target_domain: str,
+        connect_ip: str = "127.0.0.1",
+        *,
+        verify: ssl.SSLContext | bool | str = True,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(verify=verify, **kwargs)
+        self._target_domain: str = _normalize_target_domain(target_domain)
+        self._connect_ip: str = connect_ip.strip() or "127.0.0.1"
+
+    @property
+    def target_domain(self) -> str:
+        """Return the normalized target domain mapped to loopback."""
+        return self._target_domain
+
+    @property
+    def connect_ip(self) -> str:
+        """Return the loopback IP address used for TCP connections."""
+        return self._connect_ip
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        """Rewrite TCP destination to loopback while preserving TLS SNI and `Host` header."""
+        req_host = (request.url.host or "").lower()
+        if req_host == self._target_domain:
+            rewritten_url = request.url.copy_with(host=self._connect_ip)
+            headers = request.headers.copy()
+            headers["host"] = self._target_domain
+            extensions = dict(request.extensions)
+            extensions["sni_hostname"] = self._target_domain.encode("ascii")
+            rewritten = httpx.Request(
+                method=request.method,
+                url=rewritten_url,
+                headers=headers,
+                stream=request.stream,
+                extensions=extensions,
+            )
+            return super().handle_request(rewritten)
+        return super().handle_request(request)
+
+
+def build_loopback_client(
+    domain: str,
+    *,
+    http_port: int = 80,
+    https_port: int = 443,
+    ca_cert_path: Path | str | None = None,
+    connect_ip: str = "127.0.0.1",
+    timeout: float = 10.0,
+    follow_redirects: bool = False,
+) -> httpx.Client:
+    """Build an `httpx.Client` resolving `domain` to loopback with strict CA verification."""
+    clean_domain = _normalize_target_domain(domain)
+    _validate_port(http_port, "http_port")
+    _validate_port(https_port, "https_port")
+
+    verify: ssl.SSLContext | bool = True
+    if ca_cert_path is not None:
+        ca_file = str(Path(ca_cert_path))
+        verify = ssl.create_default_context(cafile=ca_file)
+
+    transport = LocalProdLoopbackTransport(
+        target_domain=clean_domain,
+        connect_ip=connect_ip,
+        verify=verify,
+    )
+    return httpx.Client(
+        transport=transport,
+        timeout=timeout,
+        follow_redirects=follow_redirects,
+    )
+
+
+__all__ = [
+    "LocalProdLoopbackTransport",
+    "build_loopback_client",
+]
