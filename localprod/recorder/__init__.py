@@ -1,5 +1,19 @@
 """Transparent ASGI proxy recorder, streaming uploads, and mandatory pre-disk scrubber."""
 
+from localprod.recorder.assertions import (
+    AssertionResult,
+    evaluate_step_assertion,
+    expand_placeholders,
+    parse_csv_accounts,
+)
+from localprod.recorder.generators import (
+    SYNTHETIC_UPLOAD_SPECS,
+    build_synthetic_upload_bytes,
+    get_upload_spec,
+    iter_synthetic_upload,
+    stream_upload_probe_https,
+)
+from localprod.recorder.har import parse_and_scrub_har
 from localprod.recorder.proxy import (
     DEFAULT_RECORDER_PORT,
     DEFAULT_RECORDER_UPSTREAM,
@@ -20,6 +34,7 @@ from localprod.recorder.sidecar_script import (
 )
 
 __all__ = [
+    "AssertionResult",
     "DEFAULT_RECORDER_PORT",
     "DEFAULT_RECORDER_UPSTREAM",
     "FlowScrubber",
@@ -27,9 +42,18 @@ __all__ = [
     "RECORDER_SIDECAR_SCRIPT",
     "RecorderProxyApp",
     "STATIC_NOISE_EXTENSIONS",
+    "SYNTHETIC_UPLOAD_SPECS",
+    "build_synthetic_upload_bytes",
     "create_recorder_app",
+    "evaluate_step_assertion",
+    "expand_placeholders",
+    "get_upload_spec",
     "is_static_noise_path",
+    "iter_synthetic_upload",
+    "parse_and_scrub_har",
+    "parse_csv_accounts",
     "sanitize_upload_filename",
+    "stream_upload_probe_https",
     "write_recorder_sidecar_script",
     "write_scrubbed_flow",
 ]

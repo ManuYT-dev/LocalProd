@@ -84,6 +84,7 @@ def build_loopback_client(
     connect_ip: str = "127.0.0.1",
     timeout: float = 10.0,
     follow_redirects: bool = False,
+    http2: bool = False,
 ) -> httpx.Client:
     """Build an `httpx.Client` resolving `domain` to loopback with strict CA verification."""
     clean_domain = _normalize_target_domain(domain)
@@ -93,12 +94,16 @@ def build_loopback_client(
     verify: ssl.SSLContext | bool = True
     if ca_cert_path is not None:
         ca_file = str(Path(ca_cert_path))
-        verify = ssl.create_default_context(cafile=ca_file)
+        ctx = ssl.create_default_context(cafile=ca_file)
+        if http2:
+            ctx.set_alpn_protocols(["h2", "http/1.1"])
+        verify = ctx
 
     transport = LocalProdLoopbackTransport(
         target_domain=clean_domain,
         connect_ip=connect_ip,
         verify=verify,
+        http2=http2,
     )
     return httpx.Client(
         transport=transport,

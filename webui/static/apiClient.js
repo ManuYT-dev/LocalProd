@@ -197,6 +197,7 @@
       const activeSlug = projectsData.active_project_slug || "";
       const servicesMap = {};
       const caddyPreviewMap = {};
+      let flowsList = [];
       if (activeSlug) {
         try {
           servicesMap[activeSlug] = await this.getServices(activeSlug);
@@ -209,6 +210,17 @@
         } catch (_caddyErr) {
           caddyPreviewMap[activeSlug] = "";
         }
+        try {
+          const flowsRes = await this._request(
+            "/api/projects/" + encodeURIComponent(activeSlug) + "/flows",
+            { method: "GET", headers: this._buildHeaders(false) },
+            (state) => ({ slug: activeSlug, flows: deepClone(state.flows || []) }),
+            { fallbackOn404: false }
+          );
+          flowsList = (flowsRes && Array.isArray(flowsRes.flows)) ? flowsRes.flows : [];
+        } catch (_flowsErr) {
+          flowsList = [];
+        }
       }
       return {
         active_project_slug: activeSlug,
@@ -216,7 +228,7 @@
         prechecks: prechecksData,
         services: servicesMap,
         smoke_checks: [],
-        flows: [],
+        flows: flowsList,
         load_config: null,
         load_snapshot: null,
         profile: null,
@@ -1827,7 +1839,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/flows/import-har",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify(payload),
         },
         (state) => {
@@ -1847,7 +1859,8 @@
             flow: deepClone(payload),
             flows: deepClone(state.flows),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
@@ -1864,7 +1877,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/flows/" + encodeURIComponent(flowId),
         {
           method: "PUT",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify(payload),
         },
         (state) => {
@@ -1882,7 +1895,8 @@
             flow: deepClone(payload),
             flows: deepClone(state.flows),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
