@@ -1692,14 +1692,30 @@
     }
 
     /**
-     * Run expanded Stage 1 security audit and SIGTERM/SIGKILL shutdown probe.
+     * Run expanded Stage 1 security audit against the target project.
      * @param {string} slug
+     * @param {{http_port?: number, https_port?: number, static_path?: string}} [options]
      * @returns {Promise<object>}
      */
-    async runSecurityAudit(slug) {
-      return this._request(
-        "/api/projects/" + encodeURIComponent(slug) + "/audit",
-        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+    async runSecurityAudit(slug, options) {
+      const opts = options || {};
+      const payload = {};
+      if (typeof opts.http_port === "number" && Number.isFinite(opts.http_port)) {
+        payload.http_port = Math.trunc(opts.http_port);
+      }
+      if (typeof opts.https_port === "number" && Number.isFinite(opts.https_port)) {
+        payload.https_port = Math.trunc(opts.https_port);
+      }
+      if (typeof opts.static_path === "string" && opts.static_path.trim()) {
+        payload.static_path = opts.static_path.trim();
+      }
+      const res = await this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/audit/security",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(payload),
+        },
         (state) => {
           const checks = deepClone(state.smoke_checks || []);
           const hasShutdown = checks.some((item) => item.id === "shutdown-probe");
@@ -1732,7 +1748,69 @@
               },
             },
           };
-        }
+        },
+        { fallbackOn404: false }
+      );
+      if (res && Array.isArray(res.checks) && !Array.isArray(res.smoke_checks)) {
+        return Object.assign({}, res, { smoke_checks: res.checks });
+      }
+      return res;
+    }
+
+    /**
+     * Run a mid-flight SIGTERM or SIGKILL graceful shutdown drain probe.
+     * @param {string} slug
+     * @param {{signal?: "SIGTERM"|"SIGKILL", https_port?: number, concurrency?: number, request_delay_ms?: number, grace_period_s?: number}} [options]
+     * @returns {Promise<object>}
+     */
+    async runShutdownProbe(slug, options) {
+      const opts = options || {};
+      const signalName =
+        String(opts.signal || "SIGTERM").trim().toUpperCase() === "SIGKILL"
+          ? "SIGKILL"
+          : "SIGTERM";
+      const payload = { signal: signalName };
+      if (typeof opts.https_port === "number" && Number.isFinite(opts.https_port)) {
+        payload.https_port = Math.trunc(opts.https_port);
+      }
+      if (typeof opts.concurrency === "number" && Number.isFinite(opts.concurrency)) {
+        payload.concurrency = Math.trunc(opts.concurrency);
+      }
+      if (typeof opts.request_delay_ms === "number" && Number.isFinite(opts.request_delay_ms)) {
+        payload.request_delay_ms = Math.trunc(opts.request_delay_ms);
+      }
+      if (typeof opts.grace_period_s === "number" && Number.isFinite(opts.grace_period_s)) {
+        payload.grace_period_s = Math.trunc(opts.grace_period_s);
+      }
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/audit/shutdown-probe",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(payload),
+        },
+        () => {
+          const total = payload.concurrency || 4;
+          const isKill = signalName === "SIGKILL";
+          const dropped = isKill ? Math.max(1, Math.floor(total / 2)) : 0;
+          const completed = total - dropped;
+          const durationMs = isKill ? 48.0 : 520.0;
+          return {
+            slug: slug,
+            signal: signalName,
+            total_requests: total,
+            completed_200: completed,
+            dropped_or_error: dropped,
+            duration_ms: durationMs,
+            drained_cleanly: !isKill,
+            grace_period_s: payload.grace_period_s || 10,
+            summary: isKill
+              ? "SIGKILL probe (mock): " + completed + "/" + total + " completed, " + dropped + " dropped."
+              : "SIGTERM probe (mock): " + completed + "/" + total + " in-flight requests drained cleanly.",
+            exec_form_cmd_tip: "",
+          };
+        },
+        { fallbackOn404: false }
       );
     }
 

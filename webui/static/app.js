@@ -1854,10 +1854,75 @@
             if (res.shutdown_summary) {
               this.shutdownDrainSummary = res.shutdown_summary;
             }
+            if (this.mockMode) {
+              this.activeTab = "smoke";
+              this.showToast(
+                "Security audit & SIGTERM/SIGKILL drain probe completed (mock).",
+                "amber"
+              );
+              return;
+            }
+
+            let probeRan = false;
+            if (!this.isAttachMode && this.stackRunning) {
+              const probe = await window.LocalProdApi.runShutdownProbe(
+                this.activeProjectSlug,
+                { signal: "SIGTERM" }
+              );
+              probeRan = true;
+              if (probe) {
+                if (typeof probe.grace_period_s === "number") {
+                  this.shutdownDrainSummary.grace_period_s = probe.grace_period_s;
+                }
+                this.shutdownDrainSummary.sigterm = {
+                  completed_inflight: Number(probe.completed_200 || 0),
+                  dropped_requests: Number(probe.dropped_or_error || 0),
+                  drain_ms: Math.round(Number(probe.duration_ms || 0)),
+                  exit_code: 0,
+                };
+                const probeCheck = {
+                  id: "shutdown-probe",
+                  category: "Shutdown Probe",
+                  title:
+                    "SIGTERM graceful drain completes in-flight requests within " +
+                    String(probe.grace_period_s || 10) +
+                    "s",
+                  status: probe.drained_cleanly ? "pass" : "warn",
+                  detail: probe.summary || "",
+                  duration_ms: Number(probe.duration_ms || 0),
+                };
+                const existingIdx = this.smokeChecks.findIndex(
+                  (item) => item.id === "shutdown-probe"
+                );
+                if (existingIdx >= 0) {
+                  this.smokeChecks.splice(existingIdx, 1, probeCheck);
+                } else {
+                  this.smokeChecks.push(probeCheck);
+                }
+              }
+            }
+
             this.activeTab = "smoke";
+            const summary = this.smokeSummary;
+            const toastTone =
+              summary.fail > 0 ? "rose" : summary.warn > 0 ? "amber" : "emerald";
             this.showToast(
-              "Security audit & SIGTERM/SIGKILL drain probe completed (mock).",
-              "amber"
+              probeRan
+                ? "Security audit & SIGTERM drain probe completed (" +
+                    summary.pass +
+                    " pass, " +
+                    summary.warn +
+                    " warn, " +
+                    summary.fail +
+                    " fail)."
+                : "Security audit completed (" +
+                    summary.pass +
+                    " pass, " +
+                    summary.warn +
+                    " warn, " +
+                    summary.fail +
+                    " fail).",
+              toastTone
             );
           } catch (err) {
             this.showToast(err instanceof Error ? err.message : String(err), "rose");

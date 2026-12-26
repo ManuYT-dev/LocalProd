@@ -6,12 +6,14 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import Field
 
 from localprod.api.security import require_auth
+from localprod.audit.security import run_security_audit, run_shutdown_probe
 from localprod.audit.smoke import run_smoke_test, summarize_smoke_checks
 from localprod.config.compose import DEFAULT_PKI_VOLUME
 from localprod.config.paths import validate_slug
@@ -55,6 +57,39 @@ class SmokeRunResponse(LocalProdModel):
     slug: str
     checks: list[SmokeCheckItem]
     summary: SmokeSummary
+
+
+class SecurityAuditRequest(LocalProdModel):
+    """Optional parameters for triggering the Stage 1 expanded security audit."""
+
+    http_port: int = Field(default=80, ge=1, le=65535)
+    https_port: int = Field(default=443, ge=1, le=65535)
+    static_path: str = "/static/app.txt"
+
+
+class ShutdownProbeRequest(LocalProdModel):
+    """Parameters for triggering a mid-flight `SIGTERM` or `SIGKILL` shutdown probe."""
+
+    signal: Literal["SIGTERM", "SIGKILL"] = "SIGTERM"
+    https_port: int = Field(default=443, ge=1, le=65535)
+    concurrency: int = Field(default=4, ge=1, le=32)
+    request_delay_ms: int = Field(default=400, ge=0, le=5000)
+    grace_period_s: int = Field(default=10, ge=1, le=120)
+
+
+class ShutdownProbeResponse(LocalProdModel):
+    """Response payload returned by `POST /api/projects/{slug}/audit/shutdown-probe`."""
+
+    slug: str
+    signal: Literal["SIGTERM", "SIGKILL"]
+    total_requests: int = Field(ge=1)
+    completed_200: int = Field(ge=0)
+    dropped_or_error: int = Field(ge=0)
+    duration_ms: float = Field(ge=0.0)
+    drained_cleanly: bool
+    grace_period_s: int = Field(ge=1)
+    summary: str
+    exec_form_cmd_tip: str = ""
 
 
 def _get_store(request: Request) -> ProjectStore:
@@ -192,3 +227,103 @@ async def run_project_smoke_test(
 
     summary = SmokeSummary(**summarize_smoke_checks(checks))
     return SmokeRunResponse(slug=valid_slug, checks=checks, summary=summary)
+
+
+@router.post(
+    "/{slug}/audit/security",
+    response_model=SmokeRunResponse,
+    dependencies=[Depends(require_auth)],
+)
+async def run_project_security_audit(
+    slug: str,
+    request: Request,
+    payload: Annotated[SecurityAuditRequest | None, Body()] = None,
+) -> SmokeRunResponse:
+    """Extract Caddy `root.crt`, run the expanded security audit, and return a summary."""
+    store = _get_store(request)
+    manager = _get_docker_manager(request)
+    valid_slug, project = _load_project_or_http_error(store, slug)
+    opts = payload if payload is not None else SecurityAuditRequest()
+    compose_project = manager.resolve_compose_project(valid_slug)
+    client_factory = getattr(
+        request.app.state,
+        "security_audit_client_factory",
+        getattr(request.app.state, "smoke_client_factory", None),
+    )
+    inspect_runner = getattr(request.app.state, "security_audit_inspect_runner", manager._runner)
+    port_checker = getattr(request.app.state, "security_audit_port_checker", None)
+
+    def _execute() -> list[SmokeCheckItem]:
+        with _temp_root_ca_file(manager, compose_project) as ca_cert_path:
+            return run_security_audit(
+                project,
+                http_port=opts.http_port,
+                https_port=opts.https_port,
+                ca_cert_path=ca_cert_path,
+                compose_project=compose_project,
+                client_factory=client_factory,
+                inspect_runner=inspect_runner,
+                port_checker=port_checker,
+                static_path=opts.static_path,
+            )
+
+    try:
+        checks = await run_in_threadpool(_execute)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    summary = SmokeSummary(**summarize_smoke_checks(checks))
+    return SmokeRunResponse(slug=valid_slug, checks=checks, summary=summary)
+
+
+@router.post(
+    "/{slug}/audit/shutdown-probe",
+    response_model=ShutdownProbeResponse,
+    dependencies=[Depends(require_auth)],
+)
+async def run_project_shutdown_probe(
+    slug: str,
+    request: Request,
+    payload: Annotated[ShutdownProbeRequest | None, Body()] = None,
+) -> ShutdownProbeResponse:
+    """Run a mid-flight `SIGTERM` or `SIGKILL` graceful drain probe against the app container."""
+    store = _get_store(request)
+    manager = _get_docker_manager(request)
+    valid_slug, project = _load_project_or_http_error(store, slug)
+    opts = payload if payload is not None else ShutdownProbeRequest()
+    compose_project = manager.resolve_compose_project(valid_slug)
+    client_factory = getattr(
+        request.app.state,
+        "shutdown_probe_client_factory",
+        getattr(request.app.state, "smoke_client_factory", None),
+    )
+    restart_fn = getattr(request.app.state, "shutdown_probe_restart_fn", None)
+
+    def _execute() -> dict[str, object]:
+        with _temp_root_ca_file(manager, compose_project) as ca_cert_path:
+            return run_shutdown_probe(
+                project,
+                signal=opts.signal,
+                https_port=opts.https_port,
+                ca_cert_path=ca_cert_path,
+                compose_project=compose_project,
+                concurrency=opts.concurrency,
+                request_delay_ms=opts.request_delay_ms,
+                grace_period_s=opts.grace_period_s,
+                client_factory=client_factory,
+                restart_fn=restart_fn,
+                command_runner=manager._runner,
+            )
+
+    try:
+        report = await run_in_threadpool(_execute)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return ShutdownProbeResponse(slug=valid_slug, **report)
