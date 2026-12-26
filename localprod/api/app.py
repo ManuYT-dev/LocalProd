@@ -18,6 +18,7 @@ from localprod.api.routes.config import router as config_router
 from localprod.api.routes.detect import router as detect_router
 from localprod.api.routes.docker import router as docker_router
 from localprod.api.routes.projects import router as projects_router
+from localprod.api.routes.services import router as services_router
 from localprod.api.routes.shell import router as shell_router
 from localprod.api.routes.ssl import router as ssl_router
 from localprod.api.security import (
@@ -30,7 +31,9 @@ from localprod.api.security import (
 )
 from localprod.config.store import ProjectStore
 from localprod.docker.client import DockerManager
+from localprod.docker.db_ops import DbAndMediaOps
 from localprod.docker.pty_exec import DockerPtyExecClient
+from localprod.docker.toxiproxy import ToxiproxyClient
 from localprod.models import LocalProdModel, PrecheckResult
 
 DEFAULT_HOST: Final[str] = "127.0.0.1"
@@ -106,6 +109,8 @@ def create_app(
     project_store: ProjectStore | None = None,
     docker_manager: DockerManager | None = None,
     pty_exec_client: DockerPtyExecClient | None = None,
+    db_ops: DbAndMediaOps | None = None,
+    toxiproxy_client: ToxiproxyClient | None = None,
     persist_token: bool = False,
 ) -> FastAPI:
     """Create and configure the LocalProd FastAPI application."""
@@ -147,6 +152,11 @@ def create_app(
         else DockerManager(localprod_home=auth.localprod_home, project_store=store)
     )
     pty_client = pty_exec_client if pty_exec_client is not None else DockerPtyExecClient()
+    active_db_ops = (
+        db_ops
+        if db_ops is not None
+        else DbAndMediaOps(localprod_home=auth.localprod_home, command_runner=manager._runner)
+    )
 
     fastapi_app = FastAPI(
         title="LocalProd",
@@ -160,6 +170,8 @@ def create_app(
     fastapi_app.state.project_store = store
     fastapi_app.state.docker_manager = manager
     fastapi_app.state.pty_exec_client = pty_client
+    fastapi_app.state.db_ops = active_db_ops
+    fastapi_app.state.toxiproxy_client = toxiproxy_client
     fastapi_app.state.allowed_origins = auth.allowed_origins
 
     static_dir = resolved_webui / "static"
@@ -220,6 +232,7 @@ def create_app(
     fastapi_app.include_router(detect_router)
     fastapi_app.include_router(config_router)
     fastapi_app.include_router(docker_router)
+    fastapi_app.include_router(services_router)
     fastapi_app.include_router(shell_router)
     fastapi_app.include_router(ssl_router)
     fastapi_app.add_middleware(SecurityHeadersMiddleware, csp_policy=CONTENT_SECURITY_POLICY)
@@ -231,6 +244,7 @@ __all__ = [
     "CONTENT_SECURITY_POLICY",
     "DEFAULT_HOST",
     "DEFAULT_PORT",
+    "DbAndMediaOps",
     "DockerManager",
     "DockerPtyExecClient",
     "HostAllowlistMiddleware",
@@ -238,6 +252,7 @@ __all__ = [
     "REPO_ROOT",
     "SecurityHeadersMiddleware",
     "SessionAuth",
+    "ToxiproxyClient",
     "WEBUI_DIR",
     "WsTicketStore",
     "app",

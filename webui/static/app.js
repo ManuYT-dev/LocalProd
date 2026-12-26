@@ -1379,6 +1379,9 @@
             if (this.activeProject) {
               this.activeProject.throttling_mode = res.throttling_mode;
             }
+            if (typeof res.caddyfile === "string" && res.caddyfile) {
+              this.caddyfilePreview[this.activeProjectSlug] = res.caddyfile;
+            }
             this.showToast(
               "Network throttling set to " + String(res.throttling_mode).toUpperCase() + " (Toxiproxy).",
               res.throttling_mode === "off" ? "emerald" : "amber"

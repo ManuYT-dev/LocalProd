@@ -585,6 +585,17 @@
      */
     async serviceAction(slug, serviceId, action) {
       const normalizedAction = String(action || "").trim().toLowerCase();
+      if (!this.isMockMode()) {
+        if (normalizedAction === "snapshot") {
+          return this.dbSnapshot(slug);
+        }
+        if (normalizedAction === "restore") {
+          return this.dbRestore(slug);
+        }
+        if (normalizedAction === "reset") {
+          return this.dbReset(slug, { confirmed: true });
+        }
+      }
       const isDockerLifecycle =
         normalizedAction === "start" ||
         normalizedAction === "stop" ||
@@ -825,6 +836,179 @@
     }
 
     /**
+     * List saved Postgres and media snapshots for a project.
+     * @param {string} slug
+     * @returns {Promise<{slug: string, snapshots: Array<object>}>}
+     */
+    async listDbSnapshots(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/db/snapshots",
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => {
+          const map = (state.db_snapshots && state.db_snapshots[slug]) || [];
+          return {
+            slug: slug,
+            snapshots: deepClone(map),
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Create a safe Postgres (`pg_dump -Fc`) and optional `/media/` snapshot.
+     * @param {string} slug
+     * @param {{name?: string, include_media?: boolean}} [options]
+     * @returns {Promise<object>}
+     */
+    async dbSnapshot(slug, options) {
+      const opts = options || {};
+      const payload = { include_media: Boolean(opts.include_media) };
+      if (typeof opts.name === "string" && opts.name.trim()) {
+        payload.name = opts.name.trim();
+      }
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/db/snapshot",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(payload),
+        },
+        (state) => {
+          const list = state.services[slug] || [];
+          const dbSvc = list.find((item) => item.role === "db") || null;
+          if (!state.logs[slug]) {
+            state.logs[slug] = {};
+          }
+          const logKey = dbSvc ? dbSvc.id : "db";
+          if (!state.logs[slug][logKey]) {
+            state.logs[slug][logKey] = [];
+          }
+          const snapName = payload.name || "mock-snapshot";
+          const stamp = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+          state.logs[slug][logKey].push(
+            stamp + " [INFO] pg_dump -Fc snapshot saved cleanly (" + snapName + ".dump)."
+          );
+          return {
+            slug: slug,
+            name: snapName,
+            dump_file: snapName + ".dump",
+            media_file: payload.include_media ? snapName + ".media.tar" : null,
+            snapshots: [],
+            service: dbSvc ? deepClone(dbSvc) : null,
+            services: deepClone(list),
+            logs: deepClone(state.logs[slug][logKey]),
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Restore a saved Postgres snapshot (`pg_terminate_backend` + `pg_restore --clean --if-exists`).
+     * @param {string} slug
+     * @param {{name?: string, include_media?: boolean}} [options]
+     * @returns {Promise<object>}
+     */
+    async dbRestore(slug, options) {
+      const opts = options || {};
+      const payload = { include_media: Boolean(opts.include_media) };
+      if (typeof opts.name === "string" && opts.name.trim()) {
+        payload.name = opts.name.trim();
+      }
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/db/restore",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(payload),
+        },
+        (state) => {
+          const list = state.services[slug] || [];
+          const dbSvc = list.find((item) => item.role === "db") || null;
+          if (dbSvc) {
+            dbSvc.status = "running";
+          }
+          if (!state.logs[slug]) {
+            state.logs[slug] = {};
+          }
+          const logKey = dbSvc ? dbSvc.id : "db";
+          if (!state.logs[slug][logKey]) {
+            state.logs[slug][logKey] = [];
+          }
+          const stamp = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+          state.logs[slug][logKey].push(
+            stamp + " [INFO] pg_terminate_backend + pg_restore --clean --if-exists completed."
+          );
+          return {
+            slug: slug,
+            name: payload.name || "mock-snapshot",
+            restored: true,
+            include_media: payload.include_media,
+            service: dbSvc ? deepClone(dbSvc) : null,
+            services: deepClone(list),
+            logs: deepClone(state.logs[slug][logKey]),
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Execute a confirmed destructive DB (and optional media) reset.
+     * @param {string} slug
+     * @param {{confirmed: boolean, include_media?: boolean}} options
+     * @returns {Promise<object>}
+     */
+    async dbReset(slug, options) {
+      const opts = options || {};
+      const confirmed = Boolean(opts.confirmed);
+      const payload = {
+        confirmed: confirmed,
+        include_media: Boolean(opts.include_media),
+      };
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/db/reset",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(payload),
+        },
+        (state) => {
+          if (!confirmed) {
+            throw new Error("DB reset requires explicit confirmation.");
+          }
+          const list = state.services[slug] || [];
+          const dbSvc = list.find((item) => item.role === "db") || null;
+          if (dbSvc) {
+            dbSvc.status = "running";
+            dbSvc.ram_mb = 96.0;
+          }
+          if (!state.logs[slug]) {
+            state.logs[slug] = {};
+          }
+          const logKey = dbSvc ? dbSvc.id : "db";
+          if (!state.logs[slug][logKey]) {
+            state.logs[slug][logKey] = [];
+          }
+          const stamp = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+          state.logs[slug][logKey].push(
+            stamp + " [WARN] Database reset executed; schema wiped and ready for fresh migrations."
+          );
+          return {
+            slug: slug,
+            reset: true,
+            include_media: payload.include_media,
+            service: dbSvc ? deepClone(dbSvc) : null,
+            services: deepClone(list),
+            logs: deepClone(state.logs[slug][logKey]),
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
      * Update Toxiproxy network throttling mode (off / 4g / 3g) on the proxy service.
      * @param {string} slug
      * @param {"off"|"4g"|"3g"} mode
@@ -836,7 +1020,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/proxy/throttling",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify({ mode: normalized }),
         },
         (state) => {
@@ -865,7 +1049,8 @@
             services: deepClone(list),
             logs: deepClone(state.logs[slug].proxy),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
