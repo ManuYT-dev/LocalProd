@@ -569,6 +569,23 @@
     }
 
     /**
+     * Poll the live or completed Stage 2 load test snapshot for a project.
+     * @param {string} slug
+     * @returns {Promise<object>}
+     */
+    async getLoadStatus(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/load/status",
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => ({
+          slug: slug,
+          load_snapshot: deepClone(state.load_snapshot),
+        }),
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
      * Start a Stage 2 Traffic Mix or Auto-Breakpoint load test.
      * @param {string} slug
      * @param {object} config
@@ -579,7 +596,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/load/start",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify(config || {}),
         },
         (state) => {
@@ -591,7 +608,8 @@
             slug: slug,
             load_snapshot: deepClone(state.load_snapshot),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
@@ -603,7 +621,7 @@
     async abortLoadTest(slug) {
       return this._request(
         "/api/projects/" + encodeURIComponent(slug) + "/load/abort",
-        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+        { method: "POST", headers: this._buildHeaders(true, true), body: JSON.stringify({}) },
         (state) => {
           state.load_snapshot.state = "aborted";
           state.load_snapshot.active_vus = 0;
@@ -611,7 +629,8 @@
             slug: slug,
             load_snapshot: deepClone(state.load_snapshot),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 

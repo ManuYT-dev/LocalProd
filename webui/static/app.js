@@ -356,6 +356,8 @@
           think_time_s: 1.0,
         },
         _loadInterval: null,
+        _liveLoadPoller: null,
+        _liveLoadPollInFlight: false,
         _loadTickCount: 0,
 
         // View 5: Profiler (Spark) transient UI state
@@ -440,6 +442,7 @@
             }
             window.addEventListener("beforeunload", () => {
               this._stopMockLoadTicker();
+              this._stopLiveLoadPoller();
               this._stopLogStream();
               if (window.LocalProdTerminal && typeof window.LocalProdTerminal.dispose === "function") {
                 window.LocalProdTerminal.dispose();
@@ -1087,6 +1090,7 @@
           try {
             if (this.isLoadRunning) {
               this._stopMockLoadTicker();
+              this._stopLiveLoadPoller();
               const res = await window.LocalProdApi.abortLoadTest(this.activeProjectSlug);
               this.loadSnapshot = res.load_snapshot || this.loadSnapshot;
               if (this.loadSnapshot) {
@@ -1102,19 +1106,34 @@
               }
               this.showToast("Load test aborted immediately.", "rose");
             } else {
+              const payload = this.loadConfig || {
+                mode: "mix",
+                ramp_up_s: 5,
+                duration_s: 30,
+                step_users: 5,
+                step_interval_s: 10,
+                p95_threshold_ms: 500.0,
+                error_rate_threshold_pct: 2.0,
+                personas: [],
+              };
               const res = await window.LocalProdApi.startLoadTest(
                 this.activeProjectSlug,
-                this.loadConfig
+                payload
               );
               this.loadSnapshot = res.load_snapshot || this.loadSnapshot;
               this.isLoadRunning = true;
               this.activeTab = "load";
-              this._startMockLoadTicker();
+              if (this.mockMode) {
+                this._startMockLoadTicker();
+              } else {
+                this._startLiveLoadPoller();
+              }
               this.$nextTick(() => this._mountLoadCharts());
               this.showToast("Stage 2 Load Test running — click Abort to halt anytime.", "amber");
             }
           } catch (err) {
             this._stopMockLoadTicker();
+            this._stopLiveLoadPoller();
             this.isLoadRunning = false;
             this.showToast(err instanceof Error ? err.message : String(err), "rose");
           }
@@ -2769,6 +2788,68 @@
             window.clearInterval(this._loadInterval);
             this._loadInterval = null;
           }
+        },
+
+        /**
+         * Stop and clear the live backend load status polling interval.
+         */
+        _stopLiveLoadPoller() {
+          if (this._liveLoadPoller !== null) {
+            window.clearInterval(this._liveLoadPoller);
+            this._liveLoadPoller = null;
+          }
+          this._liveLoadPollInFlight = false;
+        },
+
+        /**
+         * Poll GET /api/projects/{slug}/load/status every 1000ms in live mode and sync Chart.js.
+         */
+        _startLiveLoadPoller() {
+          this._stopLiveLoadPoller();
+          const slug = this.activeProjectSlug;
+          if (!slug || this.mockMode) {
+            return;
+          }
+
+          const pollOnce = async () => {
+            if (!this.isLoadRunning || this._liveLoadPollInFlight) {
+              return;
+            }
+            this._liveLoadPollInFlight = true;
+            try {
+              const res = await window.LocalProdApi.getLoadStatus(slug);
+              if (res && res.load_snapshot) {
+                this.loadSnapshot = res.load_snapshot;
+                if (this.activeTab === "load" && window.LocalProdCharts) {
+                  const series = Array.isArray(this.loadSnapshot.series)
+                    ? this.loadSnapshot.series
+                    : [];
+                  if (window.LocalProdCharts.latencyChart || window.LocalProdCharts.resourceChart) {
+                    window.LocalProdCharts.update(series, this.darkMode);
+                  } else {
+                    this._mountLoadCharts();
+                  }
+                }
+                const st = this.loadSnapshot.state;
+                if (st === "completed" || st === "aborted") {
+                  this._stopLiveLoadPoller();
+                  this.isLoadRunning = false;
+                  this.showToast(
+                    st === "completed"
+                      ? "Stage 2 Load Test completed."
+                      : "Load test aborted.",
+                    st === "completed" ? "emerald" : "rose"
+                  );
+                }
+              }
+            } catch (_err) {
+              // Keep polling transiently unless user aborts.
+            } finally {
+              this._liveLoadPollInFlight = false;
+            }
+          };
+
+          this._liveLoadPoller = window.setInterval(pollOnce, 1000);
         },
 
         /**
