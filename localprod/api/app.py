@@ -19,6 +19,7 @@ from localprod.api.routes.detect import router as detect_router
 from localprod.api.routes.docker import router as docker_router
 from localprod.api.routes.flows import router as flows_router
 from localprod.api.routes.load import router as load_router
+from localprod.api.routes.profiler import router as profiler_router
 from localprod.api.routes.profiles import router as profiles_router
 from localprod.api.routes.projects import router as projects_router
 from localprod.api.routes.recorder import router as recorder_router
@@ -42,6 +43,7 @@ from localprod.docker.pty_exec import DockerPtyExecClient
 from localprod.docker.toxiproxy import ToxiproxyClient
 from localprod.load.manager import LoadTestManager
 from localprod.models import LocalProdModel, PrecheckResult
+from localprod.profiler.manager import ProfilerManager
 
 DEFAULT_HOST: Final[str] = "127.0.0.1"
 DEFAULT_PORT: Final[int] = 8787
@@ -121,6 +123,7 @@ def create_app(
     worker_inspector: WorkerInspector | None = None,
     mailpit_client: MailpitClient | None = None,
     load_manager: LoadTestManager | None = None,
+    profiler_manager: ProfilerManager | None = None,
     persist_token: bool = False,
 ) -> FastAPI:
     """Create and configure the LocalProd FastAPI application."""
@@ -168,6 +171,9 @@ def create_app(
         else DbAndMediaOps(localprod_home=auth.localprod_home, command_runner=manager._runner)
     )
     active_load_manager = load_manager if load_manager is not None else LoadTestManager()
+    active_profiler_manager = (
+        profiler_manager if profiler_manager is not None else ProfilerManager()
+    )
 
     fastapi_app = FastAPI(
         title="LocalProd",
@@ -186,6 +192,7 @@ def create_app(
     fastapi_app.state.worker_inspector = worker_inspector
     fastapi_app.state.mailpit_client = mailpit_client
     fastapi_app.state.load_manager = active_load_manager
+    fastapi_app.state.profiler_manager = active_profiler_manager
     fastapi_app.state.allowed_origins = auth.allowed_origins
 
     static_dir = resolved_webui / "static"
@@ -248,6 +255,7 @@ def create_app(
     fastapi_app.include_router(docker_router)
     fastapi_app.include_router(flows_router)
     fastapi_app.include_router(load_router)
+    fastapi_app.include_router(profiler_router)
     fastapi_app.include_router(profiles_router)
     fastapi_app.include_router(recorder_router)
     fastapi_app.include_router(services_router)
@@ -269,6 +277,7 @@ __all__ = [
     "HostAllowlistMiddleware",
     "LoadTestManager",
     "MailpitClient",
+    "ProfilerManager",
     "ProjectStore",
     "REPO_ROOT",
     "SecurityHeadersMiddleware",

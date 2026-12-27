@@ -1,0 +1,102 @@
+"""FastAPI routes for Python spark-style `py-spy` CPU and `memray` memory profiling."""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
+from pydantic import Field
+
+from localprod.api.routes.recorder import (
+    _get_docker_manager,
+    _get_store,
+    _load_project_or_http_error,
+)
+from localprod.api.security import require_auth
+from localprod.models import LocalProdModel, ProfileResult
+from localprod.profiler.manager import (
+    ProfilerError,
+    ProfilerManager,
+    ProfilerUnsupportedRuntimeError,
+)
+
+router = APIRouter(prefix="/api/projects", tags=["profiler"])
+
+
+class ProfileRequest(LocalProdModel):
+    """Request body for `POST /api/projects/{slug}/profile`."""
+
+    tool: Literal["py-spy", "memray"] = "py-spy"
+    duration_s: int = Field(default=15, ge=1, le=120)
+    include_idle: bool = False
+
+
+class ProfileResponse(LocalProdModel):
+    """Response payload returned by profiler GET and POST endpoints."""
+
+    slug: str
+    profile: ProfileResult | None = None
+
+
+def _get_profiler_manager(request: Request) -> ProfilerManager:
+    """Resolve the active `ProfilerManager` attached to FastAPI application state."""
+    manager: ProfilerManager | None = getattr(request.app.state, "profiler_manager", None)
+    if manager is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="ProfilerManager is not initialized",
+        )
+    return manager
+
+
+@router.get("/{slug}/profile", response_model=ProfileResponse)
+async def get_project_profile(slug: str, request: Request) -> ProfileResponse:
+    """Return the latest captured CPU or memory profile result for `slug`."""
+    store = _get_store(request)
+    profiler = _get_profiler_manager(request)
+    valid_slug, _ = _load_project_or_http_error(store, slug)
+    return ProfileResponse(slug=valid_slug, profile=profiler.get_latest(valid_slug))
+
+
+@router.post(
+    "/{slug}/profile",
+    response_model=ProfileResponse,
+    dependencies=[Depends(require_auth)],
+)
+async def start_project_profile(
+    slug: str,
+    request: Request,
+    payload: Annotated[ProfileRequest | None, Body()] = None,
+) -> ProfileResponse:
+    """Run an opt-in `py-spy` CPU or `memray` allocation profile capture for `slug`."""
+    store = _get_store(request)
+    docker_manager = _get_docker_manager(request)
+    profiler = _get_profiler_manager(request)
+    valid_slug, project = _load_project_or_http_error(store, slug)
+    opts = payload if payload is not None else ProfileRequest()
+
+    try:
+        profile = await run_in_threadpool(
+            profiler.capture,
+            docker_manager,
+            project,
+            tool=opts.tool,
+            duration_s=opts.duration_s,
+            include_idle=opts.include_idle,
+        )
+    except ProfilerUnsupportedRuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except (ProfilerError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    return ProfileResponse(slug=valid_slug, profile=profile)
+
+
+__all__ = ["ProfileRequest", "ProfileResponse", "router"]

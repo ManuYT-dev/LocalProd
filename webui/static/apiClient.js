@@ -198,6 +198,7 @@
       const servicesMap = {};
       const caddyPreviewMap = {};
       let flowsList = [];
+      let latestProfile = null;
       if (activeSlug) {
         try {
           servicesMap[activeSlug] = await this.getServices(activeSlug);
@@ -221,6 +222,12 @@
         } catch (_flowsErr) {
           flowsList = [];
         }
+        try {
+          const profRes = await this.getProfile(activeSlug);
+          latestProfile = (profRes && profRes.profile) ? profRes.profile : null;
+        } catch (_profErr) {
+          latestProfile = null;
+        }
       }
       return {
         active_project_slug: activeSlug,
@@ -231,7 +238,7 @@
         flows: flowsList,
         load_config: null,
         load_snapshot: null,
-        profile: null,
+        profile: latestProfile,
         history: [],
         demo_apps: [],
         caddyfile_preview: caddyPreviewMap,
@@ -539,6 +546,23 @@
     }
 
     /**
+     * Fetch the latest captured Python CPU/memory profile for a project.
+     * @param {string} slug
+     * @returns {Promise<object>}
+     */
+    async getProfile(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/profile",
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => ({
+          slug: slug,
+          profile: deepClone(state.profile),
+        }),
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
      * Trigger a Python spark-style CPU (py-spy) or memory (memray) profile run.
      * @param {string} slug
      * @param {"py-spy"|"memray"} [tool="py-spy"]
@@ -552,7 +576,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/profile",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify({ tool: selectedTool, duration_s: parsedDuration }),
         },
         (state) => {
@@ -564,7 +588,8 @@
             slug: slug,
             profile: deepClone(state.profile),
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 

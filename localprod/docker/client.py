@@ -37,7 +37,7 @@ MEM_VALUE_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 
 KNOWN_COMPOSE_SERVICES: Final[frozenset[str]] = frozenset(
-    {"caddy", "app", "worker", "postgres", "redis", "mailpit", "toxiproxy", "recorder"}
+    {"caddy", "app", "worker", "postgres", "redis", "mailpit", "toxiproxy", "recorder", "pyspy"}
 )
 
 CommandRunner = Callable[[list[str], float], subprocess.CompletedProcess[str]]
