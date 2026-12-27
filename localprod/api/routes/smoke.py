@@ -184,6 +184,32 @@ def _optional_mailpit_client(
         yield client
 
 
+def _record_smoke_history(
+    request: Request,
+    slug: str,
+    label: str,
+    summary: SmokeSummary,
+) -> None:
+    """Persist a Stage 1 smoke or security audit snapshot when `HistoryStore` is configured."""
+    history_store = getattr(request.app.state, "history_store", None)
+    if history_store is None:
+        return
+    history_store.save_entry(
+        slug,
+        kind="smoke",
+        label=label,
+        summary=(
+            f"{summary.passed} passed, {summary.warned} warnings, "
+            f"{summary.failed} failed."
+        ),
+        metrics={
+            "passed": summary.passed,
+            "warnings": summary.warned,
+            "failed": summary.failed,
+        },
+    )
+
+
 @router.post(
     "/{slug}/smoke",
     response_model=SmokeRunResponse,
@@ -226,6 +252,7 @@ async def run_project_smoke_test(
         ) from exc
 
     summary = SmokeSummary(**summarize_smoke_checks(checks))
+    _record_smoke_history(request, valid_slug, "Stage 1 Smoke Test", summary)
     return SmokeRunResponse(slug=valid_slug, checks=checks, summary=summary)
 
 
@@ -276,6 +303,7 @@ async def run_project_security_audit(
         ) from exc
 
     summary = SmokeSummary(**summarize_smoke_checks(checks))
+    _record_smoke_history(request, valid_slug, "Stage 1 Security Audit", summary)
     return SmokeRunResponse(slug=valid_slug, checks=checks, summary=summary)
 
 

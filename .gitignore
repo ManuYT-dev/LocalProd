@@ -17,7 +17,9 @@ test-results/
 .env.secrets
 .localprod-token
 session.token
-history/
+/history/
+.localprod/history/
+examples/*/.localprod/history/
 recordings/files/
 runtime/docker-compose.yml
 runtime/Caddyfile

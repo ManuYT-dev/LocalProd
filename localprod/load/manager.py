@@ -40,12 +40,14 @@ class _RunHandle:
     ram_cap_mb: float | None
     telemetry_fn: Callable[[], tuple[float, float]] | None
     proxy_log_fn: Callable[[], list[str]] | None = None
+    on_complete: Callable[[str, LoadTestSnapshot, dict[str, Any]], None] | None = None
     secret_values: tuple[str, ...] = ()
     secret_keys: tuple[str, ...] = ()
     consumer_thread: threading.Thread | None = None
     temp_ca_path: Path | None = None
     stop_consumer: threading.Event = field(default_factory=threading.Event)
     aborted_by_manager: bool = False
+    completion_notified: bool = False
 
 
 class LoadTestManager:
@@ -272,6 +274,19 @@ class LoadTestManager:
                         )
                 if self._runs.get(handle.slug) is handle:
                     self._runs.pop(handle.slug, None)
+                final_snap = self._snapshots.get(handle.slug)
+                final_result = copy.deepcopy(self._last_results.get(handle.slug) or {})
+                should_notify = (
+                    handle.on_complete is not None
+                    and not handle.completion_notified
+                    and final_snap is not None
+                    and final_snap.state in {"completed", "aborted"}
+                )
+                if should_notify:
+                    handle.completion_notified = True
+            if should_notify and handle.on_complete is not None and final_snap is not None:
+                with contextlib.suppress(Exception):
+                    handle.on_complete(handle.slug, final_snap, final_result)
 
     def start(
         self,
@@ -288,6 +303,7 @@ class LoadTestManager:
         ram_cap_mb: float | None = None,
         telemetry_fn: Callable[[], tuple[float, float]] | None = None,
         proxy_log_fn: Callable[[], list[str]] | None = None,
+        on_complete: Callable[[str, LoadTestSnapshot, dict[str, Any]], None] | None = None,
         target_base_url: str | None = None,
         use_tls: bool = True,
         snapshot_interval_s: float = 1.0,
@@ -360,6 +376,7 @@ class LoadTestManager:
             ram_cap_mb=eff_ram_cap,
             telemetry_fn=telemetry_fn,
             proxy_log_fn=proxy_log_fn,
+            on_complete=on_complete,
             secret_values=tuple(str(v) for v in (secret_values or ()) if v),
             secret_keys=tuple(str(k) for k in (secret_keys or ()) if k),
             temp_ca_path=owned_ca,

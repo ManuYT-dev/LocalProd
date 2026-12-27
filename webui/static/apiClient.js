@@ -199,6 +199,7 @@
       const caddyPreviewMap = {};
       let flowsList = [];
       let latestProfile = null;
+      let historyList = [];
       if (activeSlug) {
         try {
           servicesMap[activeSlug] = await this.getServices(activeSlug);
@@ -228,6 +229,12 @@
         } catch (_profErr) {
           latestProfile = null;
         }
+        try {
+          const histRes = await this.getHistory(activeSlug);
+          historyList = (histRes && Array.isArray(histRes.history)) ? histRes.history : [];
+        } catch (_histErr) {
+          historyList = [];
+        }
       }
       return {
         active_project_slug: activeSlug,
@@ -239,7 +246,7 @@
         load_config: null,
         load_snapshot: null,
         profile: latestProfile,
-        history: [],
+        history: historyList,
         demo_apps: [],
         caddyfile_preview: caddyPreviewMap,
         logs: {},
@@ -1974,6 +1981,23 @@
     }
 
     /**
+     * Fetch persisted run history snapshots for a project.
+     * @param {string} slug
+     * @returns {Promise<object>}
+     */
+    async getHistory(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/history",
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => ({
+          slug: slug,
+          history: deepClone(state.history || []),
+        }),
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
      * Compare two saved run snapshots side-by-side (Run A vs. Run B).
      * @param {string} slug
      * @param {string} runAId
@@ -1985,7 +2009,7 @@
         "/api/projects/" + encodeURIComponent(slug) + "/history/compare",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
+          headers: this._buildHeaders(true, true),
           body: JSON.stringify({ run_a_id: runAId, run_b_id: runBId }),
         },
         (state) => {
@@ -2010,7 +2034,8 @@
             run_b: runB ? deepClone(runB) : null,
             rows: rows,
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 
@@ -2038,12 +2063,17 @@
           .replace(/"/g, "&quot;")
           .replace(/'/g, "&#39;");
 
+      const reqBody = { run_id: runId, format: normalized };
+      if (context && context.runB && context.runB.id) {
+        reqBody.run_b_id = context.runB.id;
+      }
+
       return this._request(
         "/api/projects/" + encodeURIComponent(slug) + "/history/export",
         {
           method: "POST",
-          headers: this._buildHeaders(true),
-          body: JSON.stringify({ run_id: runId, format: normalized }),
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify(reqBody),
         },
         (state) => {
           const entries = state.history || [];
@@ -2136,7 +2166,8 @@
             mime_type: "text/html;charset=utf-8",
             content: htmlDoc,
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
   }

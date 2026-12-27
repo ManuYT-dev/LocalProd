@@ -214,6 +214,42 @@ async def start_project_load_test(
             docker_manager,
             compose_project,
         )
+        history_store = getattr(request.app.state, "history_store", None)
+
+        def _persist_load_history(
+            run_slug: str,
+            final_snap: LoadTestSnapshot,
+            final_result: dict[str, object],
+        ) -> None:
+            if history_store is None:
+                return
+            bp_tripped = bool(final_result.get("breakpoint_tripped", False))
+            label = (
+                f"Load Breakpoint ({project.workers} workers)"
+                if opts.mode == "breakpoint"
+                else f"Load Mix ({project.workers} workers)"
+            )
+            summary = (
+                f"{final_snap.state}: {final_snap.rps:.1f} RPS, "
+                f"p95 {final_snap.p95_ms:.1f} ms, err {final_snap.error_rate_pct:.2f}%"
+            )
+            if bp_tripped and final_result.get("breakpoint_reason"):
+                summary = f"{summary} ({final_result['breakpoint_reason']})"
+            history_store.save_entry(
+                run_slug,
+                kind="load",
+                label=label,
+                summary=summary,
+                metrics={
+                    "rps": final_snap.rps,
+                    "p50_ms": final_snap.p50_ms,
+                    "p95_ms": final_snap.p95_ms,
+                    "p99_ms": final_snap.p99_ms,
+                    "error_rate_pct": final_snap.error_rate_pct,
+                    "active_vus": final_snap.active_vus,
+                    "workers": project.workers,
+                },
+            )
 
         return load_manager.start(
             valid_slug,
@@ -226,6 +262,7 @@ async def start_project_load_test(
             secret_keys=secret_keys,
             telemetry_fn=eff_telemetry,
             proxy_log_fn=eff_proxy_log_fn,
+            on_complete=_persist_load_history if history_store is not None else None,
             target_base_url=target_base_url,
             use_tls=use_tls,
             snapshot_interval_s=opts.snapshot_interval_s,

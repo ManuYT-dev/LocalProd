@@ -2834,6 +2834,7 @@
                 if (st === "completed" || st === "aborted") {
                   this._stopLiveLoadPoller();
                   this.isLoadRunning = false;
+                  this.refreshHistory();
                   this.showToast(
                     st === "completed"
                       ? "Stage 2 Load Test completed."
@@ -2997,6 +2998,9 @@
             );
             if (res.profile) {
               this.profile = res.profile;
+            }
+            if (!this.mockMode) {
+              this.refreshHistory();
             }
             this.selectedFlameFrame = null;
             this.activeTab = "profiler";
@@ -3194,6 +3198,34 @@
               deltaClass: deltaClass,
             };
           });
+        },
+
+        /**
+         * Refresh persisted Run History snapshots from the live backend.
+         */
+        async refreshHistory() {
+          if (
+            this.mockMode ||
+            !this.activeProjectSlug ||
+            !window.LocalProdApi ||
+            typeof window.LocalProdApi.getHistory !== "function"
+          ) {
+            return;
+          }
+          try {
+            const res = await window.LocalProdApi.getHistory(this.activeProjectSlug);
+            if (res && Array.isArray(res.history)) {
+              this.history = res.history;
+              if (!this.runAId && this.history[0]) {
+                this.runAId = this.history[0].id;
+              }
+              if (!this.runBId && this.history[1]) {
+                this.runBId = this.history[1].id;
+              }
+            }
+          } catch (_err) {
+            // Preserve current history list on transient poll failure.
+          }
         },
 
         /**

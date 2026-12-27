@@ -96,6 +96,33 @@ async def start_project_profile(
             detail=str(exc),
         ) from exc
 
+    history_store = getattr(request.app.state, "history_store", None)
+    if history_store is not None:
+        top_fn = profile.hotspots[0].function if profile.hotspots else "none"
+        top_pct = profile.hotspots[0].self_pct if profile.hotspots else 0.0
+        history_store.save_entry(
+            valid_slug,
+            kind="profile",
+            label=f"Profile ({profile.tool}, {profile.duration_s}s)",
+            summary=f"{profile.total_samples} samples; top hotspot {top_fn} ({top_pct:.1f}%).",
+            metrics={
+                "total_samples": profile.total_samples,
+                "duration_s": profile.duration_s,
+                "top_hotspot": top_fn,
+            },
+            run_id=profile.id,
+        )
+        if profile.flamegraph_svg:
+            history_store.save_artifact(valid_slug, profile.id, "svg", profile.flamegraph_svg)
+        arts = profiler.get_latest_artifacts(valid_slug)
+        if arts and arts.get("speedscope_json"):
+            history_store.save_artifact(
+                valid_slug,
+                profile.id,
+                "speedscope.json",
+                str(arts["speedscope_json"]),
+            )
+
     return ProfileResponse(slug=valid_slug, profile=profile)
 
 
