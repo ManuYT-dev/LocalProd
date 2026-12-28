@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -613,3 +614,78 @@ def test_load_abort_profiler_history_and_tutorials(ui_page: Page) -> None:
 
     ui_page.locator("#btn-tutorials").click()
     expect(tutorial_callout).to_be_visible()
+
+
+def test_live_demo_launch_from_ui(page: Page, tmp_path: Path) -> None:
+    """Verify live-mode (non-mock) Demo Apps view launches demo-flask and demo-go cleanly."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    examples_root = repo_root / "examples"
+    port = _pick_free_port()
+    app = create_app(
+        host="127.0.0.1",
+        port=port,
+        localprod_home=tmp_path / "localprod_home",
+        examples_root=examples_root,
+    )
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        access_log=False,
+    )
+    server = uvicorn.Server(config)
+    server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+    thread = threading.Thread(target=server.run, name="localprod-demo-ui-server", daemon=True)
+    thread.start()
+
+    base_url = f"http://127.0.0.1:{port}"
+    external_requests: list[str] = []
+    page_errors: list[str] = []
+    console_errors: list[str] = []
+
+    def handle_route(route: Route) -> None:
+        url = route.request.url
+        if url.startswith(("data:", "blob:")):
+            route.continue_()
+            return
+        if urlparse(url).hostname in ALLOWED_LOOPBACK_HOSTS:
+            route.continue_()
+            return
+        external_requests.append(url)
+        route.abort("blockedbyclient")
+
+    try:
+        _wait_for_health(base_url, thread)
+        page.set_viewport_size({"width": 1024, "height": 768})
+        page.route("**/*", handle_route)
+        page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+        page.on(
+            "console",
+            lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+        )
+
+        page.goto(f"{base_url}/", wait_until="networkidle")
+        page.locator('[data-nav-tab="demos"]').click()
+        expect(page.locator("#view-demos")).to_be_visible()
+        expect(page.locator("[data-demo-card]")).to_have_count(5)
+
+        scroll_width = page.evaluate("document.documentElement.scrollWidth")
+        assert scroll_width <= 1024
+
+        page.locator('[data-demo-card="demo-flask"]').get_by_role(
+            "button", name="Launch Demo"
+        ).click()
+        expect(page.locator("#btn-project-switcher")).to_contain_text("flask-demo.internal")
+
+        page.locator('[data-demo-card="demo-go"]').get_by_role(
+            "button", name="Launch Demo"
+        ).click()
+        expect(page.locator("#btn-project-switcher")).to_contain_text("go-demo.internal")
+    finally:
+        page.unroute("**/*", handle_route)
+        server.should_exit = True
+        thread.join(timeout=5.0)
+        assert external_requests == [], f"Unexpected non-loopback requests: {external_requests}"
+        assert page_errors == [], f"Unhandled page errors: {page_errors}"
+        assert console_errors == [], f"Console errors recorded: {console_errors}"

@@ -1,0 +1,223 @@
+"""Full live Docker integration tests against all 5 multi-framework `examples/` demo apps."""
+
+from __future__ import annotations
+
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+from localprod.audit.smoke import run_smoke_test
+from localprod.audit.transport import build_loopback_client
+from localprod.config.store import ProjectStore
+from localprod.docker.client import DockerError, DockerManager
+from localprod.docker.ssl_ca import extract_root_ca
+
+pytestmark = pytest.mark.docker
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+EXAMPLES_ROOT = REPO_ROOT / "examples"
+
+
+def _pick_ephemeral_port(preferred: int) -> int:
+    """Return `preferred` loopback TCP port if free on 127.0.0.1, else pick a free high port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("127.0.0.1", preferred))
+            return preferred
+        except OSError:
+            pass
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as fallback:
+        fallback.bind(("127.0.0.1", 0))
+        return int(fallback.getsockname()[1])
+
+
+def _run_docker_check(args: list[str], timeout_s: float = 15.0) -> subprocess.CompletedProcess[str]:
+    """Run a diagnostic `docker` CLI inspection command with `shell=False`."""
+    return subprocess.run(
+        ["docker", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+        timeout=timeout_s,
+        check=False,
+    )
+
+
+def _wait_and_extract_root_ca(
+    compose_project: str,
+    *,
+    pki_volume: str,
+    out_path: Path,
+    timeout_s: float = 30.0,
+) -> bytes:
+    """Poll `extract_root_ca` until Caddy finishes generating its ephemeral local PKI."""
+    deadline = time.monotonic() + timeout_s
+    last_err = "no attempt"
+    while time.monotonic() < deadline:
+        try:
+            return extract_root_ca(
+                compose_project,
+                pki_volume=pki_volume,
+                out_path=out_path,
+            )
+        except DockerError as exc:
+            last_err = str(exc)
+        time.sleep(0.5)
+    raise TimeoutError(f"Caddy root CA unavailable in {timeout_s}s: {last_err}")
+
+
+def _wait_for_stack_ready(
+    domain: str,
+    http_port: int,
+    https_port: int,
+    ca_cert_path: Path,
+    health_path: str,
+    timeout_s: float = 45.0,
+) -> None:
+    """Wait until HTTPS `health_path` returns 200 over verified TLS using extracted `root.crt`."""
+    deadline = time.monotonic() + timeout_s
+    safe_path = health_path if health_path.startswith("/") else f"/{health_path}"
+    url = f"https://{domain}:{https_port}{safe_path}"
+    last_err = "no response"
+    while time.monotonic() < deadline:
+        try:
+            with build_loopback_client(
+                domain,
+                http_port=http_port,
+                https_port=https_port,
+                ca_cert_path=ca_cert_path,
+                timeout=4.0,
+            ) as client:
+                resp = client.get(url)
+            if resp.status_code == 200:
+                return
+            last_err = f"HTTP {resp.status_code}"
+        except (httpx.HTTPError, ssl.SSLError, OSError) as exc:
+            last_err = str(exc)
+        time.sleep(0.5)
+    raise TimeoutError(f"Demo stack not ready at {url}: {last_err}")
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["wagtail_django", "flask", "fastapi", "node", "go"],
+)
+def test_demo_app_full_stage1_smoke_and_teardown(folder: str, tmp_path: Path) -> None:
+    """Build each demo app in isolation, pass all 7 Stage 1 smoke checks, and tear down cleanly."""
+    short_id = secrets.token_hex(4)
+    compose_project = f"localprod_test_{short_id}"
+    pki_volume = f"localprod_test_pki_{short_id}"
+    http_port = _pick_ephemeral_port(18080)
+    https_port = _pick_ephemeral_port(18443)
+    if https_port == http_port:
+        https_port = _pick_ephemeral_port(0)
+
+    home_dir = tmp_path / "localprod_home"
+    runtime_dir = tmp_path / "runtime"
+    ca_cert_path = tmp_path / "root.crt"
+    demo_dir = tmp_path / folder
+    shutil.copytree(
+        EXAMPLES_ROOT / folder,
+        demo_dir,
+        ignore=shutil.ignore_patterns("runtime", "history", "__pycache__", "*.pyc"),
+    )
+
+    store = ProjectStore(localprod_home=home_dir)
+    project = store.register_existing_project(demo_dir, trust=True, activate=True)
+    manager = DockerManager(
+        localprod_home=home_dir,
+        project_store=store,
+        probe_cgroup_throttling=False,
+    )
+
+    try:
+        states = manager.up(
+            project,
+            project_dir=demo_dir,
+            runtime_dir=runtime_dir,
+            http_port=http_port,
+            https_port=https_port,
+            compose_project=compose_project,
+            build=True,
+            pki_volume=pki_volume,
+            bind_host="127.0.0.1",
+        )
+        by_svc = {svc.id: svc for svc in states}
+        assert by_svc["proxy"].status == "running"
+        assert by_svc["app"].status == "running"
+
+        # Validate generated Compose schema directly via docker compose config.
+        cfg_res = _run_docker_check(
+            ["compose", "-f", str(runtime_dir / "docker-compose.yml"), "config"],
+            timeout_s=20.0,
+        )
+        assert cfg_res.returncode == 0, cfg_res.stderr
+
+        _wait_and_extract_root_ca(
+            compose_project,
+            pki_volume=pki_volume,
+            out_path=ca_cert_path,
+        )
+        _wait_for_stack_ready(
+            project.domain,
+            http_port,
+            https_port,
+            ca_cert_path,
+            project.health_path,
+        )
+
+        checks = run_smoke_test(
+            project,
+            http_port=http_port,
+            https_port=https_port,
+            ca_cert_path=ca_cert_path,
+        )
+        by_id = {item.id: item for item in checks}
+        required_pass = [
+            "http_redirect",
+            "tls_validity",
+            "healthcheck",
+            "forwarded_proto",
+            "secure_cookie",
+            "static_serving",
+            "media_upload",
+        ]
+        for check_id in required_pass:
+            assert check_id in by_id, f"{folder}: missing check {check_id}"
+            assert by_id[check_id].status == "pass", (
+                f"{folder}/{check_id}: {by_id[check_id].status} — {by_id[check_id].detail}"
+            )
+    finally:
+        try:
+            manager.down(
+                compose_project,
+                runtime_dir=runtime_dir,
+                remove_volumes=True,
+                remove_orphans=True,
+            )
+        finally:
+            _run_docker_check(["volume", "rm", "-f", pki_volume], timeout_s=10.0)
+
+    rem_containers = _run_docker_check(
+        ["ps", "-a", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_containers.stdout.strip() == ""
+    rem_networks = _run_docker_check(
+        ["network", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_networks.stdout.strip() == ""
+    rem_volumes = _run_docker_check(
+        ["volume", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_volumes.stdout.strip() == ""
+    rem_pki = _run_docker_check(["volume", "ls", "--filter", f"name=^{pki_volume}$", "-q"])
+    assert rem_pki.stdout.strip() == ""

@@ -1,0 +1,32 @@
+slug: demo-go
+name: Go net/http Microservice
+domain: go-demo.internal
+mode: managed
+path: null
+framework: go
+packager: go_mod
+app_port: 8080
+workers: 1
+max_upload_mb: 10
+custom_dockerfile: true
+use_custom_dockerfile: true
+apt_packages: []
+pre_start_cmd: ''
+start_cmd: ''
+health_path: /health
+lan_access: false
+throttling_mode: 'off'
+workspace_trusted: false
+resources:
+  preset: tiny
+  cpus: 0.5
+  memory_mb: 512
+  swap_lock: true
+  pids_limit: 256
+profiles: []
+env_vars:
+  - key: APP_ENV
+    value: local-prod
+    is_secret: false
+    masked_value: ''
+    storage_target: project.yaml

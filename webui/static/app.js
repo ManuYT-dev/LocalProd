@@ -983,6 +983,20 @@
             this.activeProjectSlug = result.active_project_slug;
             if (result.services) {
               this.servicesByProject = result.services;
+            } else if (!this.mockMode && this.activeProjectSlug) {
+              try {
+                this.servicesByProject[this.activeProjectSlug] =
+                  await window.LocalProdApi.getServices(this.activeProjectSlug);
+              } catch (_svcErr) {
+                this.servicesByProject[this.activeProjectSlug] = [];
+              }
+              try {
+                const caddyRes = await window.LocalProdApi.getCaddyfile(this.activeProjectSlug);
+                this.caddyfilePreview[this.activeProjectSlug] =
+                  (caddyRes && caddyRes.caddyfile) || "";
+              } catch (_caddyErr) {
+                this.caddyfilePreview[this.activeProjectSlug] = "";
+              }
             }
             const switched = this.activeProject;
             this.syncSettingsFromProject();
@@ -2639,15 +2653,23 @@
           this.launchingDemoId = demo.id;
           try {
             const res = await window.LocalProdApi.launchDemoApp(demo.id);
+            if (res && res.project && res.project.slug) {
+              const existingIdx = this.projects.findIndex((p) => p.slug === res.project.slug);
+              if (existingIdx >= 0) {
+                this.projects.splice(existingIdx, 1, res.project);
+              } else {
+                this.projects.push(res.project);
+              }
+            }
             if (res && res.switched_slug && this.projects.some((p) => p.slug === res.switched_slug)) {
               await this.executeProjectSwitch(res.switched_slug, false);
               this.showToast(
-                "Launched " + demo.name + " preview (" + demo.domain + " :" + demo.port + ").",
+                "Launched " + demo.name + " (" + demo.domain + " :" + demo.port + ").",
                 "emerald"
               );
             } else {
               this.showToast(
-                "Prepared " + demo.name + " preview (" + demo.domain + " :" + demo.port + ") — live container lands in Commit 25.",
+                "Prepared " + demo.name + " preview (" + demo.domain + " :" + demo.port + ").",
                 "cyan"
               );
             }

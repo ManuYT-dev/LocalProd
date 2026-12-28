@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from localprod import __version__
 from localprod.api.prechecks import run_prechecks
 from localprod.api.routes.config import router as config_router
+from localprod.api.routes.demos import router as demos_router
 from localprod.api.routes.detect import router as detect_router
 from localprod.api.routes.docker import router as docker_router
 from localprod.api.routes.flows import router as flows_router
@@ -127,6 +128,7 @@ def create_app(
     load_manager: LoadTestManager | None = None,
     profiler_manager: ProfilerManager | None = None,
     history_store: HistoryStore | None = None,
+    examples_root: Path | None = None,
     persist_token: bool = False,
 ) -> FastAPI:
     """Create and configure the LocalProd FastAPI application."""
@@ -200,6 +202,9 @@ def create_app(
     fastapi_app.state.load_manager = active_load_manager
     fastapi_app.state.profiler_manager = active_profiler_manager
     fastapi_app.state.history_store = active_history_store
+    fastapi_app.state.examples_root = (
+        examples_root or (REPO_ROOT / "examples")
+    ).resolve(strict=False)
     fastapi_app.state.allowed_origins = auth.allowed_origins
 
     static_dir = resolved_webui / "static"
@@ -257,6 +262,7 @@ def create_app(
         return WsTicketResponse(**issued)
 
     fastapi_app.include_router(projects_router)
+    fastapi_app.include_router(demos_router)
     fastapi_app.include_router(detect_router)
     fastapi_app.include_router(config_router)
     fastapi_app.include_router(docker_router)

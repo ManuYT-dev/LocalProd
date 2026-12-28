@@ -287,8 +287,18 @@ class ProjectStore:
         raw_data = self.load_project_yaml(project_yaml_path)
         project = ProjectConfig.model_validate(raw_data)
 
-        if project.mode == "managed" and project.path:
-            trusted = self.is_workspace_trusted(project.path)
+        entry_path = entry.get("path")
+        effective_path = (
+            project.path
+            if project.path
+            else (
+                str(entry_path)
+                if isinstance(entry_path, str) and entry_path.strip()
+                else None
+            )
+        )
+        if project.mode == "managed" and effective_path:
+            trusted = self.is_workspace_trusted(effective_path)
         else:
             trusted = True
 
@@ -318,10 +328,57 @@ class ProjectStore:
 
         return project.model_copy(
             update={
+                "path": effective_path,
                 "workspace_trusted": trusted,
                 "env_vars": normalized_env,
             }
         )
+
+    def register_existing_project(
+        self,
+        project_dir: str | Path,
+        *,
+        trust: bool = False,
+        activate: bool = False,
+    ) -> ProjectConfig:
+        """Register an existing `.localprod/project.yaml` without rewriting the YAML file."""
+        canonical_repo = validate_project_path(project_dir)
+        config_dir = safe_join(canonical_repo, ".localprod")
+        project_yaml_path = safe_join(config_dir, PROJECT_YAML_FILENAME)
+        if not project_yaml_path.is_file():
+            raise FileNotFoundError(
+                f"Project configuration file missing: {project_yaml_path}"
+            )
+
+        raw_data = self.load_project_yaml(project_yaml_path)
+        project = ProjectConfig.model_validate(raw_data)
+        valid_slug = validate_slug(project.slug)
+
+        registry = self._read_registry()
+        entry_meta: dict[str, Any] = {
+            "slug": valid_slug,
+            "name": project.name,
+            "domain": project.domain,
+            "mode": project.mode,
+            "config_dir": str(config_dir),
+            "path": str(canonical_repo),
+            "framework": project.framework,
+        }
+        updated_entries = [
+            item
+            for item in registry["projects"]
+            if not (isinstance(item, dict) and item.get("slug") == valid_slug)
+        ]
+        updated_entries.append(entry_meta)
+        registry["projects"] = updated_entries
+        if activate or not registry.get("active_project_slug"):
+            registry["active_project_slug"] = valid_slug
+        self._write_registry(registry)
+
+        if trust:
+            self.trust_workspace(canonical_repo)
+
+        return self.get_project(valid_slug, mask_secrets=True)
 
     def save_project(
         self,

@@ -236,6 +236,13 @@
           historyList = [];
         }
       }
+      let demosList = [];
+      try {
+        const demosRes = await this.getDemos();
+        demosList = (demosRes && Array.isArray(demosRes.demos)) ? demosRes.demos : [];
+      } catch (_demosErr) {
+        demosList = [];
+      }
       return {
         active_project_slug: activeSlug,
         projects: projectsData.projects || [],
@@ -247,7 +254,7 @@
         load_snapshot: null,
         profile: latestProfile,
         history: historyList,
-        demo_apps: [],
+        demo_apps: demosList,
         caddyfile_preview: caddyPreviewMap,
         logs: {},
       };
@@ -1952,6 +1959,19 @@
     }
 
     /**
+     * Fetch metadata for built-in multi-framework demo applications.
+     * @returns {Promise<{demos: Array<object>}>}
+     */
+    async getDemos() {
+      return this._request(
+        "/api/demos",
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => ({ demos: deepClone(state.demo_apps || []) }),
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
      * Launch a built-in multi-framework demo application (preview mode in ?mock=1).
      * @param {string} demoId
      * @returns {Promise<object>}
@@ -1959,7 +1979,7 @@
     async launchDemoApp(demoId) {
       return this._request(
         "/api/demos/" + encodeURIComponent(demoId) + "/launch",
-        { method: "POST", headers: this._buildHeaders(true), body: JSON.stringify({}) },
+        { method: "POST", headers: this._buildHeaders(true, true), body: JSON.stringify({}) },
         (state) => {
           const demo = (state.demo_apps || []).find((item) => item.id === demoId);
           if (!demo) {
@@ -1976,7 +1996,8 @@
             switched_slug: matchedSlug,
             status: "launched_preview",
           };
-        }
+        },
+        { fallbackOn404: false }
       );
     }
 

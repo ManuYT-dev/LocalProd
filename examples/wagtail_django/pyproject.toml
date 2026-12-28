@@ -1,0 +1,12 @@
+[project]
+name = "localprod-demo-wagtail"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    "django>=5.1,<5.3",
+    "gunicorn>=22.0",
+    "whitenoise>=6.7",
+]
+
+[project.optional-dependencies]
+wagtail = ["wagtail>=6.0"]

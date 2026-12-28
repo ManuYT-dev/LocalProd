@@ -1,0 +1,5 @@
+.env.secrets
+runtime/docker-compose.yml
+runtime/Caddyfile
+recordings/files/
+history/

@@ -1,0 +1,32 @@
+slug: demo-fastapi
+name: FastAPI Async Service
+domain: fastapi-demo.internal
+mode: managed
+path: null
+framework: fastapi
+packager: requirements
+app_port: 8001
+workers: 2
+max_upload_mb: 25
+custom_dockerfile: true
+use_custom_dockerfile: true
+apt_packages: []
+pre_start_cmd: ''
+start_cmd: ''
+health_path: /healthz
+lan_access: false
+throttling_mode: 'off'
+workspace_trusted: false
+resources:
+  preset: small
+  cpus: 1.0
+  memory_mb: 1024
+  swap_lock: true
+  pids_limit: 256
+profiles: []
+env_vars:
+  - key: APP_ENV
+    value: local-prod
+    is_secret: false
+    masked_value: ''
+    storage_target: project.yaml
