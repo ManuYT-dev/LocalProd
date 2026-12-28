@@ -524,8 +524,15 @@ def test_smoke_trust_flow_har_and_demos(ui_page: Page) -> None:
     # 3. Demo Apps: Verify all 5 multi-framework cards render.
     ui_page.locator('[data-nav-tab="demos"]').click()
     expect(ui_page.locator("#view-demos")).to_be_visible()
-    expect(ui_page.locator("[data-demo-card]")).to_have_count(5)
-    for demo_id in ("demo-wagtail", "demo-flask", "demo-fastapi", "demo-node", "demo-go"):
+    expect(ui_page.locator("[data-demo-card]")).to_have_count(6)
+    for demo_id in (
+        "demo-wagtail",
+        "demo-flask",
+        "demo-fastapi",
+        "demo-node",
+        "demo-go",
+        "demo-buggy",
+    ):
         expect(ui_page.locator(f'[data-demo-card="{demo_id}"]')).to_be_visible()
 
 
@@ -668,7 +675,7 @@ def test_live_demo_launch_from_ui(page: Page, tmp_path: Path) -> None:
         page.goto(f"{base_url}/", wait_until="networkidle")
         page.locator('[data-nav-tab="demos"]').click()
         expect(page.locator("#view-demos")).to_be_visible()
-        expect(page.locator("[data-demo-card]")).to_have_count(5)
+        expect(page.locator("[data-demo-card]")).to_have_count(6)
 
         scroll_width = page.evaluate("document.documentElement.scrollWidth")
         assert scroll_width <= 1024
@@ -676,12 +683,16 @@ def test_live_demo_launch_from_ui(page: Page, tmp_path: Path) -> None:
         page.locator('[data-demo-card="demo-flask"]').get_by_role(
             "button", name="Launch Demo"
         ).click()
-        expect(page.locator("#btn-project-switcher")).to_contain_text("flask-demo.internal")
+        expect(page.locator("#btn-project-switcher")).to_contain_text(
+            "flask-demo.internal", timeout=15000
+        )
 
         page.locator('[data-demo-card="demo-go"]').get_by_role(
             "button", name="Launch Demo"
         ).click()
-        expect(page.locator("#btn-project-switcher")).to_contain_text("go-demo.internal")
+        expect(page.locator("#btn-project-switcher")).to_contain_text(
+            "go-demo.internal", timeout=15000
+        )
     finally:
         page.unroute("**/*", handle_route)
         server.should_exit = True

@@ -1,0 +1,28 @@
+{
+  "id": "flow-health-baseline",
+  "name": "Fault Lab Baseline (/ + /healthz)",
+  "source": "manual",
+  "steps": [
+    {
+      "id": "step-root",
+      "method": "GET",
+      "path": "/",
+      "status_expected": 200,
+      "body_contains": "localprod-demo-buggy",
+      "wait_after_ms": 0,
+      "upload_fixture": null,
+      "csrf_templated": false
+    },
+    {
+      "id": "step-healthz",
+      "method": "GET",
+      "path": "/healthz",
+      "status_expected": 200,
+      "body_contains": "ok",
+      "wait_after_ms": 0,
+      "upload_fixture": null,
+      "csrf_templated": false
+    }
+  ],
+  "redaction_summary": {}
+}

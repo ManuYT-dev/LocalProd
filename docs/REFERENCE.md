@@ -142,6 +142,7 @@ _ = srv.Shutdown(shutdownCtx)
 | `demo-fastapi` | `examples/fastapi/` | FastAPI | `fastapi-demo.internal` | `8001` | `/healthz` |
 | `demo-node` | `examples/node/` | Node.js (`node:http`) | `node-demo.internal` | `3000` | `/health` |
 | `demo-go` | `examples/go/` | Go (`net/http`) | `go-demo.internal` | `8080` | `/health` |
+| `demo-buggy` | `examples/buggy-demo/` | FastAPI *(Fault Lab)* | `buggy-demo.internal` | `8002` | `/healthz` |
 
 ## Troubleshooting FAQ
 

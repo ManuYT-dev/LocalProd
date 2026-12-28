@@ -1,4 +1,4 @@
-"""Full live Docker integration tests against all 5 multi-framework `examples/` demo apps."""
+"""Full live Docker integration tests against all 6 `examples/` demo apps."""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ def _wait_for_stack_ready(
 
 @pytest.mark.parametrize(
     "folder",
-    ["wagtail_django", "flask", "fastapi", "node", "go"],
+    ["wagtail_django", "flask", "fastapi", "node", "go", "buggy-demo"],
 )
 def test_demo_app_full_stage1_smoke_and_teardown(folder: str, tmp_path: Path) -> None:
     """Build each demo app in isolation, pass all 7 Stage 1 smoke checks, and tear down cleanly."""

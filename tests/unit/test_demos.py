@@ -1,4 +1,4 @@
-"""Unit tests for the 5 built-in multi-framework demo apps and `/api/demos` endpoints."""
+"""Unit tests for the 6 built-in multi-framework demo apps and `/api/demos` endpoints."""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ def _auth_headers(app_client: TestClient) -> dict[str, str]:
         ("demo-fastapi", "fastapi", "fastapi", 8001, "fastapi-demo.internal"),
         ("demo-node", "node", "node", 3000, "node-demo.internal"),
         ("demo-go", "go", "go", 8080, "go-demo.internal"),
+        ("demo-buggy", "buggy-demo", "fastapi", 8002, "buggy-demo.internal"),
     ],
 )
 def test_demo_manifest_dockerfile_detect_and_compose(
@@ -97,7 +98,7 @@ def test_demo_manifest_dockerfile_detect_and_compose(
 
 
 def test_api_demos_list_and_non_mutating_launch(tmp_path: Path) -> None:
-    """`GET /api/demos` lists 5 demos; `POST /launch` guards auth and preserves repo YAML."""
+    """`GET /api/demos` lists 6 demos; `POST /launch` guards auth and preserves repo YAML."""
     yaml_before = {
         folder: (EXAMPLES_ROOT / folder / ".localprod" / "project.yaml").read_bytes()
         for _, folder in DEMO_CATALOG
@@ -111,11 +112,11 @@ def test_api_demos_list_and_non_mutating_launch(tmp_path: Path) -> None:
     )
     client = TestClient(app, base_url="http://127.0.0.1:8787")
 
-    # 1. List demos returns all 5 catalog items.
+    # 1. List demos returns all 6 catalog items.
     list_resp = client.get("/api/demos")
     assert list_resp.status_code == 200
     demos = list_resp.json()["demos"]
-    assert len(demos) == 5
+    assert len(demos) == 6
     assert [item["id"] for item in demos] == [info.id for info, _ in DEMO_CATALOG]
 
     # 2. Launch requires X-LocalProd-Token + CSRF.
@@ -128,7 +129,7 @@ def test_api_demos_list_and_non_mutating_launch(tmp_path: Path) -> None:
     missing = client.post("/api/demos/demo-unknown/launch", headers=headers)
     assert missing.status_code == 404
 
-    # 4. Launch all 5 demos cleanly into isolated tmp_path registry without rewriting YAML.
+    # 4. Launch all 6 demos cleanly into isolated tmp_path registry without rewriting YAML.
     store = ProjectStore(localprod_home=home_dir)
     for info, folder in DEMO_CATALOG:
         resp = client.post(f"/api/demos/{info.id}/launch", headers=headers)

@@ -1,0 +1,18 @@
+{
+  "id": "flow-slow-block",
+  "name": "Blocking Event Loop (/bug/slow-block)",
+  "source": "manual",
+  "steps": [
+    {
+      "id": "step-slow-block",
+      "method": "GET",
+      "path": "/bug/slow-block?ms=800",
+      "status_expected": 200,
+      "body_contains": "slow_block",
+      "wait_after_ms": 0,
+      "upload_fixture": null,
+      "csrf_templated": false
+    }
+  ],
+  "redaction_summary": {}
+}

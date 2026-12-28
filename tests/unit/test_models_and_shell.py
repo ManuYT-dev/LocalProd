@@ -82,8 +82,8 @@ def test_mock_data_validates_strictly_against_pydantic_schema() -> None:
     assert attach_proj.resources.cpus is None
     assert attach_proj.resources.memory_mb is None
 
-    # Confirm all 5 demo apps are present.
-    assert len(fixture.demo_apps) == 5
+    # Confirm all 6 demo apps are present.
+    assert len(fixture.demo_apps) == 6
 
     # Confirm zero raw secrets leak in mockData env_vars.
     for proj in fixture.projects:

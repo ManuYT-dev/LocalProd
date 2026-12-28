@@ -698,6 +698,16 @@
         "port": 8080,
         "domain": "go-demo.internal",
         "features": ["Tiny VPS 512MB", "Zero-Downtime Reload", "High RPS Baseline"]
+      },
+      {
+        "id": "demo-buggy",
+        "name": "Buggy Demo (Fault Lab)",
+        "framework": "FastAPI",
+        "language": "Python",
+        "description": "Safe-boot FastAPI fault lab with on-demand CPU loop (burn_cpu_forever), event-loop blocking, OOM 137 spike, and DEBUG=True audit toggle.",
+        "port": 8002,
+        "domain": "buggy-demo.internal",
+        "features": ["CPU Loop + py-spy", "Worker Starvation", "OOM 137 Spike", "DEBUG Audit Toggle"]
       }
     ],
     "caddyfile_preview": {

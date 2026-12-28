@@ -119,6 +119,27 @@ DEMO_CATALOG: Final[tuple[tuple[DemoAppInfo, str], ...]] = (
         ),
         "go",
     ),
+    (
+        DemoAppInfo(
+            id="demo-buggy",
+            name="Buggy Demo (Fault Lab)",
+            framework="FastAPI",
+            language="Python",
+            description=(
+                "Safe-boot FastAPI fault lab with on-demand CPU loop (burn_cpu_forever), "
+                "event-loop blocking, OOM 137 spike, and DEBUG=True audit toggle."
+            ),
+            port=8002,
+            domain="buggy-demo.internal",
+            features=[
+                "CPU Loop + py-spy",
+                "Worker Starvation",
+                "OOM 137 Spike",
+                "DEBUG Audit Toggle",
+            ],
+        ),
+        "buggy-demo",
+    ),
 )
 
 _CATALOG_BY_ID: Final[dict[str, tuple[DemoAppInfo, str]]] = {
@@ -154,7 +175,7 @@ def _get_store(request: Request) -> ProjectStore:
 
 @router.get("", response_model=DemosListResponse)
 async def list_demos() -> DemosListResponse:
-    """Return metadata for the 5 built-in multi-framework demo applications."""
+    """Return metadata for the 6 built-in multi-framework demo applications."""
     return DemosListResponse(demos=[info for info, _ in DEMO_CATALOG])
 
 

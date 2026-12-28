@@ -31,9 +31,12 @@ python -m venv --copies .venv
 
 Open `http://127.0.0.1:8787` (add `?mock=1` to explore the UI offline without Docker).
 
+> **Try It Live:** Launch the built-in intentional-bug Fault Lab (`demo-buggy`) and watch Mission Control catch an infinite CPU loop (`burn_cpu_forever`), worker starvation, `DEBUG=True`, and `OOM 137` live — follow **[docs/BUGGY_DEMO.md](docs/BUGGY_DEMO.md)**.
+
 ## Documentation & Guides
 
 - **[Testing Your Own App](docs/TESTING_YOUR_APP.md)** — End-to-end walkthrough: Managed vs. Attach Mode, local SSL trust, Stage 1 smoke & security audits, Flow Recorder & `.har` import, Traffic Mix & *"Find My Limit"*, Python `py-spy`/`memray` profiling, Run History diffs, and headless `--ci` runs.
+- **[Live Buggy Demo Guide](docs/BUGGY_DEMO.md)** — *"Catch an Infinite Loop in 5 Minutes"* using the on-demand Fault Lab (`examples/buggy-demo/`).
 - **[Reference & Architecture](docs/REFERENCE.md)** — Architecture diagram, complete CLI & `--ci` reference, `.env.secrets` isolation model, Windows vs. Linux notes, framework wiring snippets, troubleshooting FAQ, and `pytest`/`ruff` testing tiers.
 - **[Master Specification](docs/SPEC.md)** — Hardened product spec, security invariants, deferred `TODO`s, and intentionally excluded scope.
 - **[Build Roadmap](docs/ROADMAP.md)** — Staged commit-by-commit build history and verification gates.

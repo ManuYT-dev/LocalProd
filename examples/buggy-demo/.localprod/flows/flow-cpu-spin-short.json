@@ -1,0 +1,18 @@
+{
+  "id": "flow-cpu-spin-short",
+  "name": "Short CPU Spin (/bug/cpu-spin?seconds=3)",
+  "source": "manual",
+  "steps": [
+    {
+      "id": "step-cpu-spin",
+      "method": "GET",
+      "path": "/bug/cpu-spin?seconds=3",
+      "status_expected": 200,
+      "body_contains": "burn_cpu_forever",
+      "wait_after_ms": 0,
+      "upload_fixture": null,
+      "csrf_templated": false
+    }
+  ],
+  "redaction_summary": {}
+}
