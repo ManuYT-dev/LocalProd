@@ -109,6 +109,7 @@ def build_loopback_client(
         transport=transport,
         timeout=timeout,
         follow_redirects=follow_redirects,
+        trust_env=False,
     )
 
 

@@ -1,21 +1,70 @@
-"""Typer CLI launcher for LocalProd."""
+"""Typer headless CLI and Mission Control UI launcher for LocalProd."""
 
 from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Annotated, Literal
 
 import typer
 import uvicorn
 from rich.console import Console
 from rich.panel import Panel
+from rich.table import Table
 
 from localprod import __version__
 from localprod.api.app import create_app
+from localprod.audit.security import run_security_audit
+from localprod.audit.smoke import run_smoke_test, summarize_smoke_checks
+from localprod.cli_runner import (
+    CliConfigError,
+    CliRunFailure,
+    ci_ephemeral_stack,
+    init_project_config,
+    load_cli_flows,
+    load_cli_project,
+    resolve_required_secrets,
+    uninstall_localprod_state,
+    write_ci_report,
+)
+from localprod.docker.client import DockerError, DockerManager
+from localprod.docker.ssl_ca import build_trust_helpers, extract_root_ca
+from localprod.load.manager import LoadTestManager
+from localprod.models import LoadTestConfig, PersonaConfig, RunHistoryEntry, SmokeCheckItem
+from localprod.profiler.manager import ProfilerError, ProfilerManager
 
 app = typer.Typer(
     name="localprod",
     help="Lightweight local production parity tester for web frameworks.",
     no_args_is_help=True,
 )
-console = Console()
+
+
+def _make_console() -> Console:
+    """Build a Rich Console respecting `NO_COLOR=1` and non-TTY piping cleanly."""
+    no_color = bool(os.environ.get("NO_COLOR", "").strip())
+    return Console(no_color=no_color, highlight=not no_color)
+
+
+def _render_checks_table(console: Console, checks: list[SmokeCheckItem], title: str) -> None:
+    """Render Stage 1 smoke/security check verdicts as a compact Mission Control table."""
+    table = Table(title=title, show_lines=False)
+    table.add_column("Status", width=6)
+    table.add_column("Category", style="cyan")
+    table.add_column("Check")
+    table.add_column("Duration", justify="right")
+    table.add_column("Detail")
+    color_map = {"pass": "green", "warn": "yellow", "fail": "red", "pending": "dim"}
+    for item in checks:
+        color = color_map.get(item.status, "white")
+        table.add_row(
+            f"[{color}]{item.status.upper()}[/{color}]",
+            item.category,
+            item.title,
+            f"{item.duration_ms:.1f}ms",
+            item.detail[:90],
+        )
+    console.print(table)
 
 
 @app.callback()
@@ -39,6 +88,7 @@ def ui(
     ),
 ) -> None:
     """Launch the LocalProd Mission Control Web UI on loopback."""
+    console = _make_console()
     if host not in {"127.0.0.1", "localhost"}:
         console.print(
             f"[bold red]Refusing non-loopback bind host '{host}'.[/bold red] "
@@ -57,3 +107,459 @@ def ui(
     )
     fastapi_app = create_app(host=host, port=port, persist_token=True)
     uvicorn.run(fastapi_app, host=host, port=port)
+
+
+@app.command()
+def init(
+    path: Annotated[Path | None, typer.Argument(help="Target repository directory.")] = None,
+    domain: str | None = typer.Option(None, "--domain", help="Private .internal/.test domain."),
+) -> None:
+    """Auto-detect framework/packaging and create canonical `.localprod/project.yaml`."""
+    console = _make_console()
+    try:
+        project = init_project_config(path or Path.cwd(), domain=domain)
+    except CliConfigError as exc:
+        console.print(f"[bold red]Config error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    console.print(
+        Panel.fit(
+            f"[bold green]Initialized {project.slug}[/bold green]\n"
+            f"Domain: [cyan]{project.domain}[/cyan] · Framework: {project.framework} "
+            f"· Packager: {project.packager}\n"
+            f"Config: [dim]{project.path}/.localprod/project.yaml[/dim]",
+            border_style="green",
+        )
+    )
+
+
+@app.command("trust-cert")
+def trust_cert(
+    path: Annotated[
+        Path | None, typer.Option("--path", help="Target repository directory.")
+    ] = None,
+    slug: str | None = typer.Option(None, "--slug", help="Registered project slug."),
+    out: Annotated[
+        Path, typer.Option("--out", help="Output CA cert path.")
+    ] = Path("localprod-root.crt"),
+    export: bool = typer.Option(False, "--export", help="Extract root.crt from Caddy PKI volume."),
+) -> None:
+    """Print OS Root CA trust & hosts setup snippets (optionally exporting `root.crt`)."""
+    console = _make_console()
+    try:
+        project, _, _ = load_cli_project(path, slug=slug)
+        if export:
+            manager = DockerManager()
+            cp = manager.compose_project_name(project.slug)
+            extract_root_ca(cp, out_path=out)
+            console.print(f"[green]Exported local CA certificate to {out}[/green]")
+    except (CliConfigError, DockerError, ValueError) as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    helpers = build_trust_helpers(project.domain, cert_path=str(out))
+    for label, cmd in (
+        ("Windows", helpers["windows"]),
+        ("macOS", helpers["macos"]),
+        ("Linux", helpers["linux"]),
+        ("hosts", helpers["hosts"]),
+    ):
+        console.print(f"[bold cyan]{label}:[/bold cyan] {cmd}")
+
+
+@app.command()
+def up(
+    path: Annotated[
+        Path | None, typer.Option("--path", help="Target repository directory.")
+    ] = None,
+    slug: str | None = typer.Option(None, "--slug", help="Registered project slug."),
+    http_port: int = typer.Option(80, "--http-port", min=1, max=65535),
+    https_port: int = typer.Option(443, "--https-port", min=1, max=65535),
+    build: bool = typer.Option(True, "--build/--no-build"),
+) -> None:
+    """Start the local production parity stack for a project."""
+    console = _make_console()
+    try:
+        project, repo_dir, _ = load_cli_project(path, slug=slug)
+        manager = DockerManager()
+        services = manager.up(
+            project,
+            project_dir=repo_dir,
+            http_port=http_port,
+            https_port=https_port,
+            build=build,
+        )
+    except (CliConfigError, DockerError, ValueError) as exc:
+        console.print(f"[bold red]Failed to start stack:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    console.print(
+        f"[bold green]Started {project.slug}[/bold green] "
+        f"({len(services)} services) at [cyan]{project.domain}[/cyan]"
+    )
+
+
+@app.command()
+def down(
+    path: Annotated[
+        Path | None, typer.Option("--path", help="Target repository directory.")
+    ] = None,
+    slug: str | None = typer.Option(None, "--slug", help="Registered project slug."),
+    volumes: bool = typer.Option(False, "--volumes", "-v", help="Remove named volumes."),
+) -> None:
+    """Stop and tear down a project's Docker Compose stack."""
+    console = _make_console()
+    try:
+        project, _, _ = load_cli_project(path, slug=slug)
+        manager = DockerManager()
+        cp = manager.compose_project_name(project.slug)
+        manager.down(cp, remove_volumes=volumes, remove_orphans=True)
+    except (CliConfigError, DockerError, ValueError) as exc:
+        console.print(f"[bold red]Failed to stop stack:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    console.print(f"[yellow]Stopped stack {project.slug}[/yellow]")
+
+
+@app.command()
+def check(
+    path: Annotated[
+        Path | None, typer.Option("--path", help="Target repository directory.")
+    ] = None,
+    slug: str | None = typer.Option(None, "--slug", help="Registered project slug."),
+    ci: bool = typer.Option(False, "--ci", help="Zero-mutation ephemeral CI mode."),
+    security: bool = typer.Option(False, "--security", help="Include expanded security audit."),
+    http_port: int = typer.Option(80, "--http-port", min=1, max=65535),
+    https_port: int = typer.Option(443, "--https-port", min=1, max=65535),
+    report: str | None = typer.Option(None, "--report", help="junit|json|markdown|html"),
+    report_out: Annotated[
+        Path | None, typer.Option("--report-out", help="Write report to file.")
+    ] = None,
+) -> None:
+    """Run Stage 1 smoke test (and optional security audit) headless."""
+    console = _make_console()
+    try:
+        project, repo_dir, config_dir = load_cli_project(path, slug=slug)
+        resolved_secrets = resolve_required_secrets(project, config_dir)
+
+        if ci:
+            with ci_ephemeral_stack(
+                project,
+                repo_dir=repo_dir,
+                resolved_secrets=resolved_secrets,
+            ) as ctx:
+                checks = run_smoke_test(
+                    project,
+                    http_port=ctx["http_port"],
+                    https_port=ctx["https_port"],
+                    ca_cert_path=ctx["ca_cert_path"],
+                )
+                if security:
+                    checks.extend(
+                        run_security_audit(
+                            project,
+                            http_port=ctx["http_port"],
+                            https_port=ctx["https_port"],
+                            ca_cert_path=ctx["ca_cert_path"],
+                            compose_project=ctx["compose_project"],
+                        )
+                    )
+        else:
+            checks = run_smoke_test(project, http_port=http_port, https_port=https_port)
+            if security:
+                checks.extend(
+                    run_security_audit(project, http_port=http_port, https_port=https_port)
+                )
+
+        summary = summarize_smoke_checks(checks)
+        _render_checks_table(console, checks, f"LocalProd Check — {project.slug}")
+        if report:
+            out_text = write_ci_report(
+                report,
+                report_out,
+                slug=project.slug,
+                suite_name=f"localprod-check-{project.slug}",
+                checks=checks,
+            )
+            if report_out is None:
+                console.print(out_text)
+        if summary["failed"] > 0:
+            raise CliRunFailure(f"{summary['failed']} check(s) failed.")
+    except CliConfigError as exc:
+        console.print(f"[bold red]Config/Secret error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+    except CliRunFailure as exc:
+        console.print(f"[bold red]Check failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except (DockerError, TimeoutError, ValueError) as exc:
+        console.print(f"[bold red]Pre-check/Docker error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+
+def _run_load_command(
+    *,
+    mode: Literal["mix", "breakpoint"],
+    path: Path | None,
+    slug: str | None,
+    ci: bool,
+    duration: int,
+    vus: int,
+    step_users: int,
+    step_interval: int,
+    p95_max: float,
+    error_max: float,
+    https_port: int,
+    report: str | None,
+    report_out: Path | None,
+) -> None:
+    console = _make_console()
+    try:
+        project, repo_dir, config_dir = load_cli_project(path, slug=slug)
+        resolved_secrets = resolve_required_secrets(project, config_dir)
+        flows = load_cli_flows(config_dir, project)
+        load_cfg = LoadTestConfig(
+            mode=mode,
+            ramp_up_s=0,
+            duration_s=duration,
+            step_users=step_users,
+            step_interval_s=step_interval,
+            p95_threshold_ms=p95_max,
+            error_rate_threshold_pct=error_max,
+            personas=[
+                PersonaConfig(
+                    id="cli-default",
+                    name="CLI Virtual Users",
+                    flow_id=flows[0].id,
+                    virtual_users=vus,
+                    think_time_s=0.05,
+                )
+            ],
+        )
+        load_manager = LoadTestManager()
+        if ci:
+            with ci_ephemeral_stack(
+                project,
+                repo_dir=repo_dir,
+                resolved_secrets=resolved_secrets,
+            ) as ctx:
+                load_manager.start(
+                    project.slug,
+                    project,
+                    load_cfg,
+                    flows,
+                    https_port=ctx["https_port"],
+                    ca_cert_path=ctx["ca_cert_path"],
+                    secret_values=list(resolved_secrets.values()),
+                    secret_keys=list(resolved_secrets.keys()),
+                    snapshot_interval_s=0.5,
+                )
+                snap = load_manager.wait_for_completion(
+                    project.slug, timeout_s=max(90.0, float(duration) + 90.0)
+                )
+                result = load_manager.get_last_result(project.slug) or {}
+        else:
+            load_manager.start(
+                project.slug,
+                project,
+                load_cfg,
+                flows,
+                https_port=https_port,
+                secret_values=list(resolved_secrets.values()),
+                secret_keys=list(resolved_secrets.keys()),
+                snapshot_interval_s=0.5,
+            )
+            snap = load_manager.wait_for_completion(
+                project.slug, timeout_s=max(90.0, float(duration) + 90.0)
+            )
+            result = load_manager.get_last_result(project.slug) or {}
+
+        console.print(
+            f"[cyan]{mode.title()} result:[/cyan] RPS={snap.rps:.2f} "
+            f"p50={snap.p50_ms:.1f}ms p95={snap.p95_ms:.1f}ms p99={snap.p99_ms:.1f}ms "
+            f"err={snap.error_rate_pct:.2f}% VUs={snap.active_vus}"
+        )
+        breached = (
+            snap.p95_ms > p95_max
+            or snap.error_rate_pct > error_max
+            or bool(result.get("breakpoint_tripped", False))
+        )
+        summary = f"{snap.state}: {snap.rps:.1f} RPS, p95 {snap.p95_ms:.1f} ms"
+        if breached and result.get("breakpoint_reason"):
+            summary = f"{summary} ({result['breakpoint_reason']})"
+
+        if report:
+            entry = RunHistoryEntry(
+                id=f"cli-{mode}",
+                label=f"CLI {mode.title()} ({project.slug})",
+                kind="load",
+                created_at="ci",
+                project_slug=project.slug,
+                summary=summary,
+                metrics={
+                    "rps": snap.rps,
+                    "p50_ms": snap.p50_ms,
+                    "p95_ms": snap.p95_ms,
+                    "p99_ms": snap.p99_ms,
+                    "error_rate_pct": snap.error_rate_pct,
+                    "active_vus": snap.active_vus,
+                },
+            )
+            out_text = write_ci_report(
+                report,
+                report_out,
+                slug=project.slug,
+                suite_name=f"localprod-{mode}-{project.slug}",
+                run_entry=entry,
+            )
+            if report_out is None:
+                console.print(out_text)
+
+        if breached:
+            raise CliRunFailure(
+                f"Threshold breached (p95={snap.p95_ms:.1f}ms/{p95_max:.1f}ms, "
+                f"err={snap.error_rate_pct:.2f}%/{error_max:.2f}%)"
+            )
+    except CliConfigError as exc:
+        console.print(f"[bold red]Config/Secret error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+    except CliRunFailure as exc:
+        console.print(f"[bold red]Load threshold failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except (DockerError, TimeoutError, ValueError) as exc:
+        console.print(f"[bold red]Pre-check/Docker error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+
+@app.command()
+def load(
+    path: Annotated[
+        Path | None, typer.Option("--path", help="Target repository directory.")
+    ] = None,
+    slug: str | None = typer.Option(None, "--slug", help="Registered project slug."),
+    ci: bool = typer.Option(False, "--ci", help="Zero-mutation ephemeral CI mode."),
+    duration: int = typer.Option(10, "--duration", min=1),
+    vus: int = typer.Option(5, "--vus", min=1),
+    p95_max: float = typer.Option(500.0, "--p95-max", min=0.001),
+    error_max: float = typer.Option(2.0, "--error-max", min=0.0, max=100.0),
+    https_port: int = typer.Option(443, "--https-port", min=1, max=65535),
+    report: str | None = typer.Option(None, "--report", help="junit|json|markdown|html"),
+    report_out: Annotated[
+        Path | None, typer.Option("--report-out", help="Write report to file.")
+    ] = None,
+) -> None:
+    """Run a Stage 2 Traffic Mix load test headless."""
+    _run_load_command(
+        mode="mix",
+        path=path,
+        slug=slug,
+        ci=ci,
+        duration=duration,
+        vus=vus,
+        step_users=5,
+        step_interval=5,
+        p95_max=p95_max,
+        error_max=error_max,
+        https_port=https_port,
+        report=report,
+        report_out=report_out,
+    )
+
+
+@app.command()
+def breakpoint(
+    path: Annotated[
+        Path | None, typer.Option("--path", help="Target repository directory.")
+    ] = None,
+    slug: str | None = typer.Option(None, "--slug", help="Registered project slug."),
+    ci: bool = typer.Option(False, "--ci", help="Zero-mutation ephemeral CI mode."),
+    duration: int = typer.Option(20, "--duration", min=1),
+    vus: int = typer.Option(2, "--vus", min=1),
+    step_users: int = typer.Option(5, "--step-users", min=1),
+    step_interval: int = typer.Option(5, "--step-interval", min=1),
+    p95_max: float = typer.Option(500.0, "--p95-max", min=0.001),
+    error_max: float = typer.Option(2.0, "--error-max", min=0.0, max=100.0),
+    https_port: int = typer.Option(443, "--https-port", min=1, max=65535),
+    report: str | None = typer.Option(None, "--report", help="junit|json|markdown|html"),
+    report_out: Annotated[
+        Path | None, typer.Option("--report-out", help="Write report to file.")
+    ] = None,
+) -> None:
+    """Run a Stage 2 'Find My Limit' auto-breakpoint stress test headless."""
+    _run_load_command(
+        mode="breakpoint",
+        path=path,
+        slug=slug,
+        ci=ci,
+        duration=duration,
+        vus=vus,
+        step_users=step_users,
+        step_interval=step_interval,
+        p95_max=p95_max,
+        error_max=error_max,
+        https_port=https_port,
+        report=report,
+        report_out=report_out,
+    )
+
+
+@app.command()
+def profile(
+    path: Annotated[
+        Path | None, typer.Option("--path", help="Target repository directory.")
+    ] = None,
+    slug: str | None = typer.Option(None, "--slug", help="Registered project slug."),
+    tool: str = typer.Option("py-spy", "--tool", help="py-spy or memray"),
+    duration: int = typer.Option(15, "--duration", min=1, max=120),
+) -> None:
+    """Capture a Python CPU (`py-spy`) or memory (`memray`) profile from the CLI."""
+    console = _make_console()
+    norm_tool = tool.strip().lower()
+    if norm_tool not in {"py-spy", "memray"}:
+        console.print("[bold red]Unsupported profiler tool.[/bold red] Use py-spy or memray.")
+        raise typer.Exit(code=2)
+    try:
+        project, _, _ = load_cli_project(path, slug=slug)
+        manager = DockerManager()
+        profiler = ProfilerManager()
+        res = profiler.capture(
+            manager,
+            project,
+            tool="memray" if norm_tool == "memray" else "py-spy",
+            duration_s=duration,
+        )
+    except (CliConfigError, ProfilerError, DockerError, ValueError) as exc:
+        console.print(f"[bold red]Profile error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    console.print(
+        f"[green]Captured {res.tool} profile {res.id}[/green] "
+        f"({res.total_samples} samples, {len(res.hotspots)} hotspot(s))"
+    )
+
+
+@app.command()
+def uninstall(
+    yes: bool = typer.Option(False, "--yes", help="Confirm LocalProd teardown without prompt."),
+) -> None:
+    """Remove LocalProd Docker stacks/volumes and print OS CA & hosts cleanup commands."""
+    console = _make_console()
+    if not yes:
+        console.print(
+            "[bold yellow]Refusing destructive teardown without --yes confirmation.[/bold yellow]"
+        )
+        raise typer.Exit(code=2)
+
+    result = uninstall_localprod_state()
+    console.print(
+        Panel.fit(
+            f"Removed stacks: {', '.join(result['removed_projects']) or 'none'}\n"
+            f"Removed volumes: {', '.join(result['removed_volumes']) or 'none'}\n"
+            f"Home cleaned: {result['home_removed']}\n\n"
+            "[bold cyan]Manual OS CA Cleanup (no sudo executed):[/bold cyan]\n"
+            f"Windows: {result['os_cleanup_hints']['windows']}\n"
+            f"macOS:   {result['os_cleanup_hints']['macos']}\n"
+            f"Linux:   {result['os_cleanup_hints']['linux']}\n"
+            f"Hosts:   {result['os_cleanup_hints']['hosts_note']}",
+            border_style="yellow",
+        )
+    )

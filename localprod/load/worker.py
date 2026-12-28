@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import re
 import ssl
 import time
@@ -176,6 +177,7 @@ def _build_vu_client(
     https_port: int,
     connect_ip: str,
     ca_cert_path: str | None,
+    ssl_context: ssl.SSLContext | None = None,
     use_tls: bool,
     target_base_url: str | None,
     http2: bool,
@@ -193,6 +195,7 @@ def _build_vu_client(
         domain,
         https_port=https_port,
         ca_cert_path=ca_cert_path,
+        ssl_context=ssl_context,
         connect_ip=connect_ip,
         http2=http2,
         timeout=timeout_s,
@@ -218,12 +221,28 @@ def _build_request_url(
     return f"http://{connect_ip}:{https_port}{clean_path}"
 
 
+def _pin_httpcore_asyncio_backend() -> None:
+    """Avoid repeated failing `import sniffio` path scans in `httpcore` under asyncio."""
+    try:
+        import sniffio  # noqa: F401
+    except ImportError:
+        import httpcore._backends.auto as _hc_auto
+        import httpcore._synchronization as _hc_sync
+
+        def _asyncio_only() -> str:
+            return "asyncio"
+
+        _hc_sync.current_async_library = _asyncio_only  # type: ignore[assignment]
+        _hc_auto.current_async_library = _asyncio_only  # type: ignore[assignment]
+
+
 async def execute_load_async(
     payload: dict[str, Any],
     snapshot_queue: Any,
     abort_event: Any,
 ) -> dict[str, Any]:
     """Execute a Traffic Mix or Auto-Breakpoint load test inside one async event loop."""
+    _pin_httpcore_asyncio_backend()
     domain = str(payload.get("domain") or "app.internal")
     https_port = int(payload.get("https_port", 443))
     connect_ip = str(payload.get("connect_ip") or "127.0.0.1")
@@ -298,6 +317,7 @@ async def execute_load_async(
             https_port=https_port,
             connect_ip=connect_ip,
             ca_cert_path=str(ca_cert_path) if ca_cert_path is not None else None,
+            ssl_context=shared_ssl_ctx,
             use_tls=use_tls,
             target_base_url=str(target_base_url) if target_base_url else None,
             http2=http2,
@@ -417,18 +437,53 @@ async def execute_load_async(
         vu_tasks.append(task)
         peak_vus = max(peak_vus, len(vu_tasks))
 
-    # Pre-warm async transport imports/pool once before starting the duration clock.
+    # Pre-warm async HTTP/2 imports and build one shared SSLContext before the duration clock.
+    shared_ssl_ctx: ssl.SSLContext | None = None
+    if use_tls and not target_base_url and ca_cert_path is not None:
+        shared_ssl_ctx = ssl.create_default_context(cafile=str(ca_cert_path))
+        if http2:
+            shared_ssl_ctx.set_alpn_protocols(["h2", "http/1.1"])
+
+    for _mod_name in (
+        "anyio._backends._asyncio",
+        "anyio.streams.tls",
+        "httpcore._backends.anyio",
+        "httpcore._async.connection",
+        "httpcore._async.http11",
+        "httpcore._async.http2",
+        "h11",
+        "h2.connection",
+        "h2.config",
+        "h2.events",
+        "hpack",
+        "encodings.idna",
+    ):
+        with contextlib.suppress(ImportError):
+            importlib.import_module(_mod_name)
+
     if config.duration_s >= 1 and persona_specs:
         warm_client = _build_vu_client(
             domain=domain,
             https_port=https_port,
             connect_ip=connect_ip,
             ca_cert_path=str(ca_cert_path) if ca_cert_path is not None else None,
+            ssl_context=shared_ssl_ctx,
             use_tls=use_tls,
             target_base_url=str(target_base_url) if target_base_url else None,
             http2=http2,
             timeout_s=timeout_s,
         )
+        if use_tls and not target_base_url:
+            warm_url = _build_request_url(
+                health_path,
+                domain=domain,
+                https_port=https_port,
+                connect_ip=connect_ip,
+                use_tls=use_tls,
+                target_base_url=None,
+            )
+            with contextlib.suppress(Exception):
+                await warm_client.get(warm_url, timeout=min(5.0, timeout_s))
         await warm_client.aclose()
 
     start_ts = time.monotonic()

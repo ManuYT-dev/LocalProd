@@ -80,6 +80,7 @@ def build_async_loopback_client(
     *,
     https_port: int = 443,
     ca_cert_path: Path | str | None = None,
+    ssl_context: ssl.SSLContext | None = None,
     connect_ip: str = "127.0.0.1",
     http2: bool = True,
     timeout: float = 15.0,
@@ -90,7 +91,9 @@ def build_async_loopback_client(
     _validate_port(https_port, "https_port")
 
     verify: ssl.SSLContext | bool = True
-    if ca_cert_path is not None:
+    if ssl_context is not None:
+        verify = ssl_context
+    elif ca_cert_path is not None:
         ca_file = str(Path(ca_cert_path))
         ssl_ctx = ssl.create_default_context(cafile=ca_file)
         if http2:
