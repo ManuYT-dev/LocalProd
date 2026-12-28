@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import Field, field_validator
 
 from localprod.api.security import require_auth
@@ -168,7 +169,8 @@ async def inspect_worker_active(
     cp_name = manager.resolve_compose_project(valid_slug)
 
     try:
-        result = inspector.inspect_active(
+        result = await run_in_threadpool(
+            inspector.inspect_active,
             cp_name,
             kind=kind,
             celery_app=celery_app,
@@ -201,9 +203,12 @@ async def list_mailpit_messages(
     valid_slug, _ = _load_project_or_http_error(store, slug)
     cp_name = manager.resolve_compose_project(valid_slug)
 
-    try:
+    def _fetch_messages() -> dict[str, Any]:
         with _mailpit_client_ctx(request, cp_name) as client:
-            data = client.list_messages(limit=limit)
+            return client.list_messages(limit=limit)
+
+    try:
+        data = await run_in_threadpool(_fetch_messages)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -237,9 +242,12 @@ async def clear_mailpit_messages(slug: str, request: Request) -> MailpitDeleteRe
     valid_slug, _ = _load_project_or_http_error(store, slug)
     cp_name = manager.resolve_compose_project(valid_slug)
 
-    try:
+    def _clear_messages() -> None:
         with _mailpit_client_ctx(request, cp_name) as client:
             client.delete_all_messages()
+
+    try:
+        await run_in_threadpool(_clear_messages)
     except MailpitError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
@@ -254,9 +262,12 @@ async def get_mailpit_chaos(slug: str, request: Request) -> MailpitChaosResponse
     valid_slug, _ = _load_project_or_http_error(store, slug)
     cp_name = manager.resolve_compose_project(valid_slug)
 
-    try:
+    def _get_chaos() -> dict[str, Any]:
         with _mailpit_client_ctx(request, cp_name) as client:
-            config = client.get_chaos()
+            return client.get_chaos()
+
+    try:
+        config = await run_in_threadpool(_get_chaos)
     except MailpitError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
@@ -283,9 +294,9 @@ async def update_mailpit_chaos(
     valid_slug, _ = _load_project_or_http_error(store, slug)
     cp_name = manager.resolve_compose_project(valid_slug)
 
-    try:
+    def _set_chaos() -> dict[str, Any]:
         with _mailpit_client_ctx(request, cp_name) as client:
-            config = client.set_chaos(
+            return client.set_chaos(
                 enabled=payload.enabled,
                 sender_code=payload.sender_code,
                 sender_probability=payload.sender_probability,
@@ -294,6 +305,9 @@ async def update_mailpit_chaos(
                 auth_code=payload.auth_code,
                 auth_probability=payload.auth_probability,
             )
+
+    try:
+        config = await run_in_threadpool(_set_chaos)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

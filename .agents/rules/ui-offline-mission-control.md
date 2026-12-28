@@ -35,6 +35,6 @@ LocalProd's Web UI follows **Template A: Mission Control** and operates 100% off
 - **Dismissible Tutorials:** Provide contextual, dismissible per-view tutorial callouts re-openable via `? Tutorials`.
 
 ## 4. State Seam & UX Safety Guardrails
-- **`?mock=1` Seam:** Route all UI data calls through `webui/apiClient.js`. Preserve `?mock=1` offline fixture mode across **all 25 commits** so `@pytest.mark.ui` tests stay deterministic even after backend wiring in Commit `08+`.
+- **`?mock=1` Seam:** Route all UI data calls through `webui/apiClient.js`. Preserve `?mock=1` offline fixture mode across **all 26 commits** so `@pytest.mark.ui` tests stay deterministic even after backend wiring in Commit `08+`.
 - **Inline Confirmations:** Require explicit inline confirmation dialogs before destructive actions (`SIGKILL`, DB `Reset`, `Uninstall`).
 - **Attach Mode & Read-Only Views:** In Attach Mode, disable/hide `Start`/`Stop`/`Restart` and cgroup limit controls with explanatory tooltips. Keep `View Generated Caddyfile` strictly read-only.

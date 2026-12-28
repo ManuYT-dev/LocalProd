@@ -1,6 +1,6 @@
-# LocalProd — 25-Commit Model Routing Specification
+# LocalProd — 26-Commit Model Routing Specification
 
-This document defines the canonical model routing strategy for **Google Antigravity (`Orchestrator — Carbon` mode)** executing the 25 commits in `docs/ROADMAP.md` via `.agents/skills/build-roadmap/SKILL.md`.
+This document defines the canonical model routing strategy for **Google Antigravity (`Orchestrator — Carbon` mode)** executing the 26 commits in `docs/ROADMAP.md` via `.agents/skills/build-roadmap/SKILL.md`.
 
 ## Routing Philosophy
 - **`Gemini Helium (High)`** — Deterministic scaffolding, UI views against locked mock contracts, rule-based detectors, Compose profile wrappers, report exporters, and sequential HTTP checks. Fast iteration with lower token cost.
@@ -12,7 +12,7 @@ This document defines the canonical model routing strategy for **Google Antigrav
 2. `Orchestrator (Carbon)` verifies the test/gate output and runs the staged secret audit before committing.
 3. If any commit fails verification twice consecutively—or hits an offline external dependency (e.g., stopped Docker Desktop daemon at Commit `12+`)—**halt immediately and escalate to `Orchestrator (Carbon)`** rather than bypassing tests or improvising around failing invariants.
 
-## 25-Commit Routing Table
+## 26-Commit Routing Table
 
 | Commit | Roadmap Message | Assigned Model | 1-Line Rationale |
 | :--- | :--- | :--- | :--- |
@@ -41,3 +41,4 @@ This document defines the canonical model routing strategy for **Google Antigrav
 | `23` | `feat(history): persist run snapshots, Run A vs B diff, and report export` | `Gemini Helium (High)` | Structured JSON snapshot persistence in git-ignored `history/`, metric delta computation (`Run A` vs `Run B`), and HTML/Markdown/JSON report export. |
 | `24` | `feat(cli): build Typer headless localprod CLI, CI runner, and clean teardown` | `Gemini Neon (High)` | Zero-sudo `--ci` transport (in-client domain mapping + `root.crt` TLS verification without `/etc/hosts`), CI env secret validation, exit codes `0`/`1`/`2`, and JUnit/Rich output. |
 | `25` | `feat(examples): add multi-framework demo apps, full integration tests, and README` | `Orchestrator (Carbon)` | Final 5-framework integration sweep (Wagtail/Django, Flask, FastAPI, Node, Go), full 3-tier `pytest` (`unit + ui + docker`) release gate, and canonical `README.md`. |
+| `26` | `docs(release): complete 26-commit audit and organize hub-and-spoke documentation` | `Orchestrator (Carbon)` | Full 26-commit audit fixes (standby `spawn` load daemon, threadpooled FastAPI routes, live UI poller) plus hub-and-spoke `README.md` + `docs/TESTING_YOUR_APP.md` + `docs/REFERENCE.md`. |

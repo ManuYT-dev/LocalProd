@@ -236,6 +236,12 @@ def test_load_and_breakpoint_ci_exit_codes(
         )
         tripped = False
 
+        def prewarm(self) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            return None
+
         def start(self, *args: Any, **kwargs: Any) -> LoadTestSnapshot:
             return self.snap
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 
 from localprod.api.security import require_auth
 from localprod.config.paths import safe_join
@@ -181,17 +182,23 @@ async def launch_demo(demo_id: str, request: Request) -> DemoLaunchResponse:
             detail=str(exc),
         ) from exc
 
-    yaml_path = demo_dir / ".localprod" / PROJECT_YAML_FILENAME
-    if not demo_dir.is_dir() or not yaml_path.is_file():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Demo app assets missing for {demo_id!r} at {demo_dir}",
-        )
+    def _register_and_activate() -> ProjectConfig:
+        yaml_path = demo_dir / ".localprod" / PROJECT_YAML_FILENAME
+        if not demo_dir.is_dir() or not yaml_path.is_file():
+            raise FileNotFoundError(
+                f"Demo app assets missing for {demo_id!r} at {demo_dir}"
+            )
+        return store.register_existing_project(demo_dir, trust=True, activate=True)
 
     store = _get_store(request)
     try:
-        project = store.register_existing_project(demo_dir, trust=True, activate=True)
-    except (FileNotFoundError, ValueError) as exc:
+        project = await run_in_threadpool(_register_and_activate)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),

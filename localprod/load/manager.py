@@ -6,6 +6,7 @@ import contextlib
 import copy
 import multiprocessing
 import queue as stdlib_queue
+import secrets
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from localprod.load.metrics import detect_worker_starvation
-from localprod.load.worker import run_load_worker_process
+from localprod.load.worker import run_load_worker_daemon, run_load_worker_process
 from localprod.models import (
     FlowDefinition,
     LoadFailureSample,
@@ -29,8 +30,18 @@ MAX_FAILURE_SAMPLES: Final[int] = 25
 
 
 @dataclass
+class _StandbyWorker:
+    """Reusable persistent `spawn` worker process that stays warm across sequential runs."""
+
+    process: Any
+    job_queue: Any
+    snapshot_queue: Any
+    abort_event: Any
+
+
+@dataclass
 class _RunHandle:
-    """Internal handle tracking one active `spawn` worker process and its consumer thread."""
+    """Internal handle tracking one active load worker run and its consumer thread."""
 
     slug: str
     process: Any
@@ -48,17 +59,103 @@ class _RunHandle:
     stop_consumer: threading.Event = field(default_factory=threading.Event)
     aborted_by_manager: bool = False
     completion_notified: bool = False
+    run_token: str | None = None
+    standby_worker: _StandbyWorker | None = None
+    discard_standby: bool = False
 
 
 class LoadTestManager:
     """Orchestrates one isolated `spawn` load worker process per project slug."""
 
     def __init__(self, *, mp_context: Any | None = None) -> None:
+        self._use_standby_daemon: bool = mp_context is None
         self._ctx = mp_context if mp_context is not None else multiprocessing.get_context("spawn")
         self._lock = threading.Lock()
         self._runs: dict[str, _RunHandle] = {}
         self._snapshots: dict[str, LoadTestSnapshot] = {}
         self._last_results: dict[str, dict[str, Any]] = {}
+        self._idle_standby: _StandbyWorker | None = None
+
+    def _spawn_standby_worker(self) -> _StandbyWorker:
+        """Spawn a persistent `spawn` daemon worker ready to accept `(run_token, payload)` jobs."""
+        job_queue = self._ctx.Queue(maxsize=4)
+        snapshot_queue = self._ctx.Queue(maxsize=256)
+        abort_event = self._ctx.Event()
+        process = self._ctx.Process(
+            target=run_load_worker_daemon,
+            args=(job_queue, snapshot_queue, abort_event),
+            daemon=True,
+            name="localprod-load-daemon",
+        )
+        process.start()
+        return _StandbyWorker(
+            process=process,
+            job_queue=job_queue,
+            snapshot_queue=snapshot_queue,
+            abort_event=abort_event,
+        )
+
+    def _close_standby_worker(self, worker: _StandbyWorker, *, force: bool = False) -> None:
+        """Cleanly terminate a standby worker and close its IPC queues."""
+        if not force and worker.process.is_alive():
+            with contextlib.suppress(Exception):
+                worker.job_queue.put_nowait(None)
+            with contextlib.suppress(Exception):
+                worker.process.join(timeout=1.5)
+        if worker.process.is_alive():
+            with contextlib.suppress(Exception):
+                worker.process.terminate()
+            with contextlib.suppress(Exception):
+                worker.process.join(timeout=1.0)
+        if worker.process.is_alive() and hasattr(worker.process, "kill"):
+            with contextlib.suppress(Exception):
+                worker.process.kill()
+            with contextlib.suppress(Exception):
+                worker.process.join(timeout=0.5)
+        with contextlib.suppress(Exception):
+            worker.job_queue.close()
+        with contextlib.suppress(Exception):
+            worker.snapshot_queue.close()
+
+    def _drain_snapshot_queue(self, snapshot_queue: Any) -> None:
+        """Discard any stale buffered messages before reusing a standby worker."""
+        while True:
+            try:
+                snapshot_queue.get_nowait()
+            except (stdlib_queue.Empty, EOFError, OSError, ValueError):
+                break
+
+    def prewarm(self) -> None:
+        """Lazily start one idle standby `spawn` worker to overlap cold Python imports."""
+        if not self._use_standby_daemon:
+            return
+        with self._lock:
+            existing = self._idle_standby
+            if existing is not None and existing.process.is_alive():
+                return
+            if self._runs:
+                return
+            self._idle_standby = None
+        if existing is not None:
+            self._close_standby_worker(existing, force=True)
+        worker = self._spawn_standby_worker()
+        with self._lock:
+            if self._idle_standby is None and not self._runs:
+                self._idle_standby = worker
+                return
+        self._close_standby_worker(worker)
+
+    def shutdown(self) -> None:
+        """Stop all active runs and cleanly shut down any idle standby worker."""
+        with self._lock:
+            active_slugs = list(self._runs.keys())
+        for slug in active_slugs:
+            self.abort(slug)
+        with self._lock:
+            idle = self._idle_standby
+            self._idle_standby = None
+        if idle is not None:
+            self._close_standby_worker(idle)
 
     def _safe_read_telemetry(
         self,
@@ -208,6 +305,11 @@ class LoadTestManager:
         failure_order: list[str] = []
         saw_final = False
 
+        def _matches_run(item: dict[str, Any]) -> bool:
+            if handle.run_token is None:
+                return True
+            return item.get("run_token") == handle.run_token
+
         try:
             while not handle.stop_consumer.is_set():
                 try:
@@ -220,7 +322,7 @@ class LoadTestManager:
                                 tail_msg = handle.snapshot_queue.get_nowait()
                             except stdlib_queue.Empty:
                                 break
-                            if isinstance(tail_msg, dict):
+                            if isinstance(tail_msg, dict) and _matches_run(tail_msg):
                                 self._apply_worker_message(
                                     handle,
                                     tail_msg,
@@ -235,7 +337,7 @@ class LoadTestManager:
                 except (EOFError, OSError, ValueError):
                     break
 
-                if isinstance(msg, dict):
+                if isinstance(msg, dict) and _matches_run(msg):
                     self._apply_worker_message(
                         handle,
                         msg,
@@ -247,10 +349,23 @@ class LoadTestManager:
                         saw_final = True
                         break
         finally:
-            with contextlib.suppress(Exception):
-                handle.process.join(timeout=1.5)
-            with contextlib.suppress(Exception):
-                handle.snapshot_queue.close()
+            standby = handle.standby_worker
+            if standby is not None:
+                return_to_idle = False
+                if saw_final and not handle.discard_standby and standby.process.is_alive():
+                    standby.abort_event.clear()
+                    self._drain_snapshot_queue(standby.snapshot_queue)
+                    with self._lock:
+                        if self._idle_standby is None:
+                            self._idle_standby = standby
+                            return_to_idle = True
+                if not return_to_idle:
+                    self._close_standby_worker(standby, force=handle.discard_standby)
+            else:
+                with contextlib.suppress(Exception):
+                    handle.process.join(timeout=1.5)
+                with contextlib.suppress(Exception):
+                    handle.snapshot_queue.close()
             self._cleanup_temp_ca(handle)
 
             with self._lock:
@@ -353,19 +468,38 @@ class LoadTestManager:
             "snapshot_interval_s": max(0.1, float(snapshot_interval_s)),
         }
 
-        snapshot_queue = self._ctx.Queue(maxsize=256)
-        abort_event = self._ctx.Event()
-        process = self._ctx.Process(
-            target=run_load_worker_process,
-            args=(payload, snapshot_queue, abort_event),
-            daemon=True,
-            name=f"localprod-load-{slug}",
-        )
-
         owned_ca = (
             Path(ca_cert_path) if (cleanup_ca_cert and ca_cert_path is not None) else None
         )
         initial_snapshot = LoadTestSnapshot(state="running")
+
+        standby: _StandbyWorker | None = None
+        run_token: str | None = None
+        if self._use_standby_daemon:
+            with self._lock:
+                candidate = self._idle_standby
+                self._idle_standby = None
+            if candidate is not None and candidate.process.is_alive():
+                standby = candidate
+            else:
+                if candidate is not None:
+                    self._close_standby_worker(candidate, force=True)
+                standby = self._spawn_standby_worker()
+            standby.abort_event.clear()
+            self._drain_snapshot_queue(standby.snapshot_queue)
+            run_token = secrets.token_hex(8)
+            process = standby.process
+            snapshot_queue = standby.snapshot_queue
+            abort_event = standby.abort_event
+        else:
+            snapshot_queue = self._ctx.Queue(maxsize=256)
+            abort_event = self._ctx.Event()
+            process = self._ctx.Process(
+                target=run_load_worker_process,
+                args=(payload, snapshot_queue, abort_event),
+                daemon=True,
+                name=f"localprod-load-{slug}",
+            )
 
         handle = _RunHandle(
             slug=slug,
@@ -380,6 +514,8 @@ class LoadTestManager:
             secret_values=tuple(str(v) for v in (secret_values or ()) if v),
             secret_keys=tuple(str(k) for k in (secret_keys or ()) if k),
             temp_ca_path=owned_ca,
+            run_token=run_token,
+            standby_worker=standby,
         )
         handle.consumer_thread = threading.Thread(
             target=self._consume_queue,
@@ -405,7 +541,10 @@ class LoadTestManager:
                 "auto_stop_reason": "",
             }
 
-        process.start()
+        if standby is not None:
+            standby.job_queue.put((run_token, payload))
+        else:
+            process.start()
         handle.consumer_thread.start()
         return initial_snapshot.model_copy(deep=True)
 
@@ -428,23 +567,42 @@ class LoadTestManager:
             with contextlib.suppress(Exception):
                 handle.abort_event.set()
 
-            with contextlib.suppress(Exception):
-                handle.process.join(timeout=2.0)
-
-            if handle.process.is_alive():
+            if handle.standby_worker is not None:
+                # Cooperative abort keeps the warm standby worker alive across runs.
+                if handle.consumer_thread is not None:
+                    handle.consumer_thread.join(timeout=2.0)
+                if handle.consumer_thread is not None and handle.consumer_thread.is_alive():
+                    handle.discard_standby = True
+                    handle.stop_consumer.set()
+                    if handle.process.is_alive():
+                        with contextlib.suppress(Exception):
+                            handle.process.terminate()
+                        with contextlib.suppress(Exception):
+                            handle.process.join(timeout=1.0)
+                        if handle.process.is_alive() and hasattr(handle.process, "kill"):
+                            with contextlib.suppress(Exception):
+                                handle.process.kill()
+                            with contextlib.suppress(Exception):
+                                handle.process.join(timeout=0.5)
+                    handle.consumer_thread.join(timeout=1.5)
+            else:
                 with contextlib.suppress(Exception):
-                    handle.process.terminate()
-                with contextlib.suppress(Exception):
-                    handle.process.join(timeout=1.0)
-                if handle.process.is_alive() and hasattr(handle.process, "kill"):
-                    with contextlib.suppress(Exception):
-                        handle.process.kill()
-                    with contextlib.suppress(Exception):
-                        handle.process.join(timeout=0.5)
+                    handle.process.join(timeout=2.0)
 
-            handle.stop_consumer.set()
-            if handle.consumer_thread is not None:
-                handle.consumer_thread.join(timeout=1.5)
+                if handle.process.is_alive():
+                    with contextlib.suppress(Exception):
+                        handle.process.terminate()
+                    with contextlib.suppress(Exception):
+                        handle.process.join(timeout=1.0)
+                    if handle.process.is_alive() and hasattr(handle.process, "kill"):
+                        with contextlib.suppress(Exception):
+                            handle.process.kill()
+                        with contextlib.suppress(Exception):
+                            handle.process.join(timeout=0.5)
+
+                handle.stop_consumer.set()
+                if handle.consumer_thread is not None:
+                    handle.consumer_thread.join(timeout=1.5)
             self._cleanup_temp_ca(handle)
 
         with self._lock:

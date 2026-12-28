@@ -13,6 +13,10 @@ build/
 playwright-report/
 test-results/
 
+# IDE metadata
+.idea/
+.vscode/
+
 # LocalProd secrets & runtime artifacts
 .env.secrets
 .localprod-token

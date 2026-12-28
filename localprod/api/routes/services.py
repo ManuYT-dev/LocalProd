@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import Field
 
 from localprod.api.security import require_auth
@@ -249,45 +250,48 @@ async def create_db_snapshot(
     db_name = _default_db_name(valid_slug, req.db_name)
     cp_name = manager.resolve_compose_project(valid_slug)
 
-    try:
-        valid_name = validate_snapshot_name(snap_name)
-        dump_path = db_ops.snapshot_postgres(
-            cp_name,
-            valid_name,
-            db_name=db_name,
-            db_user=req.db_user,
-            slug=valid_slug,
-        )
-        media_file: str | None = None
-        if req.include_media:
-            media_path = db_ops.snapshot_media(
+    def _snapshot() -> DbSnapshotResponse:
+        try:
+            valid_name = validate_snapshot_name(snap_name)
+            dump_path = db_ops.snapshot_postgres(
                 cp_name,
                 valid_name,
-                media_path=req.media_path,
+                db_name=db_name,
+                db_user=req.db_user,
                 slug=valid_slug,
             )
-            media_file = media_path.name
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except DockerError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+            media_file: str | None = None
+            if req.include_media:
+                media_path = db_ops.snapshot_media(
+                    cp_name,
+                    valid_name,
+                    media_path=req.media_path,
+                    slug=valid_slug,
+                )
+                media_file = media_path.name
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except DockerError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
-    snapshots = [SnapshotMeta(**row) for row in db_ops.list_snapshots(valid_slug)]
-    services = manager.get_service_states(project, compose_project=cp_name)
-    stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    log_lines = [f"{stamp} [INFO] pg_dump -Fc snapshot saved cleanly ({dump_path.name})."]
-    if media_file is not None:
-        log_lines.append(f"{stamp} [INFO] Media archive saved cleanly ({media_file}).")
+        snapshots = [SnapshotMeta(**row) for row in db_ops.list_snapshots(valid_slug)]
+        services = manager.get_service_states(project, compose_project=cp_name)
+        stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        log_lines = [f"{stamp} [INFO] pg_dump -Fc snapshot saved cleanly ({dump_path.name})."]
+        if media_file is not None:
+            log_lines.append(f"{stamp} [INFO] Media archive saved cleanly ({media_file}).")
 
-    return DbSnapshotResponse(
-        slug=valid_slug,
-        name=valid_name,
-        dump_file=dump_path.name,
-        media_file=media_file,
-        snapshots=snapshots,
-        services=services,
-        logs=log_lines,
-    )
+        return DbSnapshotResponse(
+            slug=valid_slug,
+            name=valid_name,
+            dump_file=dump_path.name,
+            media_file=media_file,
+            snapshots=snapshots,
+            services=services,
+            logs=log_lines,
+        )
+
+    return await run_in_threadpool(_snapshot)
 
 
 @router.post(
@@ -322,46 +326,49 @@ async def restore_db_snapshot(
     db_name = _default_db_name(valid_slug, req.db_name)
     cp_name = manager.resolve_compose_project(valid_slug)
 
-    try:
-        valid_name = validate_snapshot_name(target_name)
-        db_ops.restore_postgres(
-            cp_name,
-            valid_name,
-            db_name=db_name,
-            db_user=req.db_user,
-            slug=valid_slug,
-        )
-        if req.include_media:
-            db_ops.restore_media(
+    def _restore() -> DbRestoreResponse:
+        try:
+            valid_name = validate_snapshot_name(target_name)
+            db_ops.restore_postgres(
                 cp_name,
                 valid_name,
-                media_path=req.media_path,
+                db_name=db_name,
+                db_user=req.db_user,
                 slug=valid_slug,
             )
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except DockerError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+            if req.include_media:
+                db_ops.restore_media(
+                    cp_name,
+                    valid_name,
+                    media_path=req.media_path,
+                    slug=valid_slug,
+                )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except DockerError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
-    services = manager.get_service_states(project, compose_project=cp_name)
-    stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    log_lines = [
-        f"{stamp} [INFO] pg_terminate_backend + pg_restore --clean --if-exists "
-        f"completed ({valid_name}.dump)."
-    ]
-    if req.include_media:
-        log_lines.append(f"{stamp} [INFO] Restored media archive ({valid_name}.media.tar).")
+        services = manager.get_service_states(project, compose_project=cp_name)
+        stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        log_lines = [
+            f"{stamp} [INFO] pg_terminate_backend + pg_restore --clean --if-exists "
+            f"completed ({valid_name}.dump)."
+        ]
+        if req.include_media:
+            log_lines.append(f"{stamp} [INFO] Restored media archive ({valid_name}.media.tar).")
 
-    return DbRestoreResponse(
-        slug=valid_slug,
-        name=valid_name,
-        restored=True,
-        include_media=req.include_media,
-        services=services,
-        logs=log_lines,
-    )
+        return DbRestoreResponse(
+            slug=valid_slug,
+            name=valid_name,
+            restored=True,
+            include_media=req.include_media,
+            services=services,
+            logs=log_lines,
+        )
+
+    return await run_in_threadpool(_restore)
 
 
 @router.post(
@@ -389,39 +396,42 @@ async def reset_db_and_media(
     db_name = _default_db_name(valid_slug, payload.db_name)
     cp_name = manager.resolve_compose_project(valid_slug)
 
-    try:
-        db_ops.reset_postgres(
-            cp_name,
-            db_name=db_name,
-            db_user=payload.db_user,
-            confirmed=True,
-        )
-        if payload.include_media:
-            db_ops.reset_media(
+    def _reset() -> DbResetResponse:
+        try:
+            db_ops.reset_postgres(
                 cp_name,
-                media_path=payload.media_path,
+                db_name=db_name,
+                db_user=payload.db_user,
                 confirmed=True,
             )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except DockerError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+            if payload.include_media:
+                db_ops.reset_media(
+                    cp_name,
+                    media_path=payload.media_path,
+                    confirmed=True,
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except DockerError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
-    services = manager.get_service_states(project, compose_project=cp_name)
-    stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    log_lines = [
-        f"{stamp} [WARN] Database reset executed; public schema recreated cleanly."
-    ]
-    if payload.include_media:
-        log_lines.append(f"{stamp} [WARN] Media directory reset ({payload.media_path}).")
+        services = manager.get_service_states(project, compose_project=cp_name)
+        stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        log_lines = [
+            f"{stamp} [WARN] Database reset executed; public schema recreated cleanly."
+        ]
+        if payload.include_media:
+            log_lines.append(f"{stamp} [WARN] Media directory reset ({payload.media_path}).")
 
-    return DbResetResponse(
-        slug=valid_slug,
-        reset=True,
-        include_media=payload.include_media,
-        services=services,
-        logs=log_lines,
-    )
+        return DbResetResponse(
+            slug=valid_slug,
+            reset=True,
+            include_media=payload.include_media,
+            services=services,
+            logs=log_lines,
+        )
+
+    return await run_in_threadpool(_reset)
 
 
 @router.post(
@@ -443,117 +453,127 @@ async def set_proxy_throttling(
     if payload.mode in ("4g", "3g") and "toxiproxy" not in next_profiles:
         next_profiles.append("toxiproxy")
 
-    try:
-        updated_project = store.save_project(
-            project.model_copy(
-                update={
-                    "throttling_mode": payload.mode,
-                    "profiles": next_profiles,
-                }
-            )
-        )
-        effective_lan_ip = detect_lan_ip() if updated_project.lan_access else None
-        bind_host = "0.0.0.0" if updated_project.lan_access else "127.0.0.1"
-
-        resolved_project_dir, resolved_runtime_dir = manager.resolve_runtime_dir(updated_project)
-        secrets_candidate = resolved_runtime_dir.parent / ENV_SECRETS_FILENAME
-        include_env_file = secrets_candidate.is_file()
-
-        write_runtime_configs(
-            updated_project,
-            resolved_runtime_dir,
-            project_dir=resolved_project_dir,
-            lan_ip=effective_lan_ip,
-            bind_host=bind_host,
-            include_env_file=include_env_file,
-            env_secrets_path=f"../{ENV_SECRETS_FILENAME}",
-        )
-        caddyfile_text = render_caddyfile(
-            updated_project,
-            lan_ip=effective_lan_ip,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    cp_name = manager.resolve_compose_project(valid_slug)
-    upstream_target = (
-        f"host.docker.internal:{updated_project.app_port}"
-        if updated_project.mode == "attach"
-        else f"app:{updated_project.app_port}"
-    )
-
-    toxiproxy_applied = False
-    injected_client = _get_optional_toxiproxy_client(request)
-    if injected_client is not None:
+    def _apply_throttling() -> ProxyThrottlingResponse:
         try:
-            injected_client.apply_profile(
-                payload.mode,
-                proxy_name=DEFAULT_PROXY_NAME,
-                listen=DEFAULT_PROXY_LISTEN,
-                upstream=upstream_target,
+            updated_project = store.save_project(
+                project.model_copy(
+                    update={
+                        "throttling_mode": payload.mode,
+                        "profiles": next_profiles,
+                    }
+                )
             )
-            toxiproxy_applied = True
-        except (ToxiproxyError, DockerError) as exc:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
-    else:
-        admin_url = resolve_toxiproxy_admin_url(cp_name, command_runner=manager._runner)
-        if admin_url is not None:
+            effective_lan_ip = detect_lan_ip() if updated_project.lan_access else None
+            bind_host = "0.0.0.0" if updated_project.lan_access else "127.0.0.1"
+
+            resolved_project_dir, resolved_runtime_dir = manager.resolve_runtime_dir(
+                updated_project
+            )
+            secrets_candidate = resolved_runtime_dir.parent / ENV_SECRETS_FILENAME
+            include_env_file = secrets_candidate.is_file()
+
+            write_runtime_configs(
+                updated_project,
+                resolved_runtime_dir,
+                project_dir=resolved_project_dir,
+                lan_ip=effective_lan_ip,
+                bind_host=bind_host,
+                include_env_file=include_env_file,
+                env_secrets_path=f"../{ENV_SECRETS_FILENAME}",
+            )
+            caddyfile_text = render_caddyfile(
+                updated_project,
+                lan_ip=effective_lan_ip,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        cp_name = manager.resolve_compose_project(valid_slug)
+        upstream_target = (
+            f"host.docker.internal:{updated_project.app_port}"
+            if updated_project.mode == "attach"
+            else f"app:{updated_project.app_port}"
+        )
+
+        toxiproxy_applied = False
+        injected_client = _get_optional_toxiproxy_client(request)
+        if injected_client is not None:
             try:
-                with ToxiproxyClient(base_url=admin_url) as client:
-                    client.apply_profile(
-                        payload.mode,
-                        proxy_name=DEFAULT_PROXY_NAME,
-                        listen=DEFAULT_PROXY_LISTEN,
-                        upstream=upstream_target,
-                    )
+                injected_client.apply_profile(
+                    payload.mode,
+                    proxy_name=DEFAULT_PROXY_NAME,
+                    listen=DEFAULT_PROXY_LISTEN,
+                    upstream=upstream_target,
+                )
                 toxiproxy_applied = True
             except (ToxiproxyError, DockerError) as exc:
                 raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=str(exc),
+                    status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+                ) from exc
+        else:
+            admin_url = resolve_toxiproxy_admin_url(cp_name, command_runner=manager._runner)
+            if admin_url is not None:
+                try:
+                    with ToxiproxyClient(base_url=admin_url) as client:
+                        client.apply_profile(
+                            payload.mode,
+                            proxy_name=DEFAULT_PROXY_NAME,
+                            listen=DEFAULT_PROXY_LISTEN,
+                            upstream=upstream_target,
+                        )
+                    toxiproxy_applied = True
+                except (ToxiproxyError, DockerError) as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=str(exc),
+                    ) from exc
+
+        reloaded = False
+        caddy_running = False
+        try:
+            manager.find_running_container_id(
+                valid_slug,
+                "caddy",
+                profiles=updated_project.profiles,
+                compose_project=cp_name,
+            )
+            caddy_running = True
+        except DockerError:
+            caddy_running = False
+
+        if caddy_running and (payload.mode == "off" or toxiproxy_applied):
+            try:
+                manager.reload_caddy(
+                    cp_name,
+                    runtime_dir=resolved_runtime_dir,
+                    caddyfile_content=caddyfile_text,
+                )
+                reloaded = True
+            except DockerError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
                 ) from exc
 
-    reloaded = False
-    caddy_running = False
-    try:
-        manager.find_running_container_id(
-            valid_slug,
-            "caddy",
-            profiles=updated_project.profiles,
-            compose_project=cp_name,
-        )
-        caddy_running = True
-    except DockerError:
-        caddy_running = False
-
-    if caddy_running and (payload.mode == "off" or toxiproxy_applied):
-        try:
-            manager.reload_caddy(
-                cp_name,
-                runtime_dir=resolved_runtime_dir,
-                caddyfile_content=caddyfile_text,
+        states = manager.get_service_states(updated_project, compose_project=cp_name)
+        stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        log_lines = [
+            f"{stamp} [INFO] Toxiproxy network throttling profile set to '{payload.mode}'."
+        ]
+        if reloaded:
+            log_lines.append(
+                f"{stamp} [INFO] Caddyfile hot-reloaded cleanly for throttling mode "
+                f"'{payload.mode}'."
             )
-            reloaded = True
-        except DockerError as exc:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
-    states = manager.get_service_states(updated_project, compose_project=cp_name)
-    stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    log_lines = [
-        f"{stamp} [INFO] Toxiproxy network throttling profile set to '{payload.mode}'."
-    ]
-    if reloaded:
-        log_lines.append(
-            f"{stamp} [INFO] Caddyfile hot-reloaded cleanly for throttling mode '{payload.mode}'."
+        return ProxyThrottlingResponse(
+            slug=valid_slug,
+            throttling_mode=payload.mode,
+            profile=dict(THROTTLING_PROFILES[payload.mode]),
+            toxiproxy_applied=toxiproxy_applied,
+            reloaded=reloaded,
+            caddyfile=caddyfile_text,
+            services=states,
+            logs=log_lines,
         )
 
-    return ProxyThrottlingResponse(
-        slug=valid_slug,
-        throttling_mode=payload.mode,
-        profile=dict(THROTTLING_PROFILES[payload.mode]),
-        toxiproxy_applied=toxiproxy_applied,
-        reloaded=reloaded,
-        caddyfile=caddyfile_text,
-        services=states,
-        logs=log_lines,
-    )
+    return await run_in_threadpool(_apply_throttling)

@@ -336,42 +336,46 @@ def _run_load_command(
             ],
         )
         load_manager = LoadTestManager()
-        if ci:
-            with ci_ephemeral_stack(
-                project,
-                repo_dir=repo_dir,
-                resolved_secrets=resolved_secrets,
-            ) as ctx:
+        load_manager.prewarm()
+        try:
+            if ci:
+                with ci_ephemeral_stack(
+                    project,
+                    repo_dir=repo_dir,
+                    resolved_secrets=resolved_secrets,
+                ) as ctx:
+                    load_manager.start(
+                        project.slug,
+                        project,
+                        load_cfg,
+                        flows,
+                        https_port=ctx["https_port"],
+                        ca_cert_path=ctx["ca_cert_path"],
+                        secret_values=list(resolved_secrets.values()),
+                        secret_keys=list(resolved_secrets.keys()),
+                        snapshot_interval_s=0.5,
+                    )
+                    snap = load_manager.wait_for_completion(
+                        project.slug, timeout_s=max(240.0, float(duration) + 240.0)
+                    )
+                    result = load_manager.get_last_result(project.slug) or {}
+            else:
                 load_manager.start(
                     project.slug,
                     project,
                     load_cfg,
                     flows,
-                    https_port=ctx["https_port"],
-                    ca_cert_path=ctx["ca_cert_path"],
+                    https_port=https_port,
                     secret_values=list(resolved_secrets.values()),
                     secret_keys=list(resolved_secrets.keys()),
                     snapshot_interval_s=0.5,
                 )
                 snap = load_manager.wait_for_completion(
-                    project.slug, timeout_s=max(90.0, float(duration) + 90.0)
+                    project.slug, timeout_s=max(240.0, float(duration) + 240.0)
                 )
                 result = load_manager.get_last_result(project.slug) or {}
-        else:
-            load_manager.start(
-                project.slug,
-                project,
-                load_cfg,
-                flows,
-                https_port=https_port,
-                secret_values=list(resolved_secrets.values()),
-                secret_keys=list(resolved_secrets.keys()),
-                snapshot_interval_s=0.5,
-            )
-            snap = load_manager.wait_for_completion(
-                project.slug, timeout_s=max(90.0, float(duration) + 90.0)
-            )
-            result = load_manager.get_last_result(project.slug) or {}
+        finally:
+            load_manager.shutdown()
 
         console.print(
             f"[cyan]{mode.title()} result:[/cyan] RPS={snap.rps:.2f} "

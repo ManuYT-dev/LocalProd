@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import importlib
 import re
+import secrets
 import ssl
 import time
 from collections.abc import AsyncIterator, Mapping
@@ -240,6 +241,8 @@ async def execute_load_async(
     payload: dict[str, Any],
     snapshot_queue: Any,
     abort_event: Any,
+    *,
+    run_token: str | None = None,
 ) -> dict[str, Any]:
     """Execute a Traffic Mix or Auto-Breakpoint load test inside one async event loop."""
     _pin_httpcore_asyncio_backend()
@@ -569,6 +572,8 @@ async def execute_load_async(
             "auto_stopped": auto_stopped,
             "auto_stop_reason": auto_stop_reason,
         }
+        if run_token is not None:
+            msg["run_token"] = run_token
         _safe_queue_put(snapshot_queue, msg)
         return msg
 
@@ -687,6 +692,37 @@ async def execute_load_async(
     return _emit_snapshot("completed", final=True, reported_vus=peak_vus)
 
 
+def _emit_worker_error(
+    snapshot_queue: Any,
+    abort_event: Any,
+    exc: BaseException,
+    *,
+    run_token: str | None = None,
+) -> None:
+    """Emit a crash-safe final snapshot dict tagged with `run_token` on unexpected error."""
+    msg: dict[str, Any] = {
+        "state": "aborted" if _is_aborted(abort_event) else "completed",
+        "final": True,
+        "rps": 0.0,
+        "p50_ms": 0.0,
+        "p95_ms": 0.0,
+        "p99_ms": 0.0,
+        "error_rate_pct": 100.0,
+        "active_vus": 0,
+        "gateway_502_504_pct": 0.0,
+        "gateway_502_504_count": 0,
+        "total_requests": 0,
+        "per_persona": {},
+        "series_point": None,
+        "failures": [],
+        "breakpoint_tripped": False,
+        "breakpoint_reason": f"worker error: {type(exc).__name__}",
+    }
+    if run_token is not None:
+        msg["run_token"] = run_token
+    _safe_queue_put(snapshot_queue, msg)
+
+
 def run_load_worker_process(
     payload: dict[str, Any],
     snapshot_queue: Any,
@@ -696,30 +732,41 @@ def run_load_worker_process(
     try:
         asyncio.run(execute_load_async(payload, snapshot_queue, abort_event))
     except Exception as exc:  # pragma: no cover - defensive crash boundary
-        _safe_queue_put(
-            snapshot_queue,
-            {
-                "state": "aborted" if _is_aborted(abort_event) else "completed",
-                "final": True,
-                "rps": 0.0,
-                "p50_ms": 0.0,
-                "p95_ms": 0.0,
-                "p99_ms": 0.0,
-                "error_rate_pct": 100.0,
-                "active_vus": 0,
-                "gateway_502_504_pct": 0.0,
-                "gateway_502_504_count": 0,
-                "total_requests": 0,
-                "per_persona": {},
-                "series_point": None,
-                "failures": [],
-                "breakpoint_tripped": False,
-                "breakpoint_reason": f"worker error: {type(exc).__name__}",
-            },
-        )
+        _emit_worker_error(snapshot_queue, abort_event, exc)
+
+
+def run_load_worker_daemon(
+    job_queue: Any,
+    snapshot_queue: Any,
+    abort_event: Any,
+) -> None:
+    """Persistent Windows `spawn`-safe worker loop eliminating repeated SMB cold-import costs."""
+    while True:
+        try:
+            job = job_queue.get()
+        except (EOFError, OSError, ValueError):
+            break
+        if job is None:
+            break
+        if not isinstance(job, tuple) or len(job) != 2:
+            continue
+        run_token, payload = job
+        token_str = str(run_token) if run_token is not None else secrets.token_hex(8)
+        try:
+            asyncio.run(
+                execute_load_async(
+                    payload,
+                    snapshot_queue,
+                    abort_event,
+                    run_token=token_str,
+                )
+            )
+        except Exception as exc:  # pragma: no cover - defensive crash boundary
+            _emit_worker_error(snapshot_queue, abort_event, exc, run_token=token_str)
 
 
 __all__ = [
     "execute_load_async",
+    "run_load_worker_daemon",
     "run_load_worker_process",
 ]

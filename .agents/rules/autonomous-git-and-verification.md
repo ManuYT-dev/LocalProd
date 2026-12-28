@@ -1,13 +1,13 @@
 ---
 trigger: always_on
-description: "Strict sequential 01→25 checkpoint execution, mandatory verification gates, staged secret scanning, zero-pause auto-commits, and 2-strike Carbon escalation."
+description: "Strict sequential 01→26 checkpoint execution, mandatory verification gates, staged secret scanning, zero-pause auto-commits, and 2-strike Carbon escalation."
 ---
 
 # Autonomous Git & Verification Gates
 
-## 1. Strictly Sequential One-Commit Checkpoints (`01 → 25`)
+## 1. Strictly Sequential One-Commit Checkpoints (`01 → 26`)
 - Read `docs/ROADMAP.md` and inspect `git -c safe.directory=* log --oneline` to determine the next unfinished commit `NN`.
-- Implement **strictly one roadmap commit per checkpoint** in exact order `01 → 25`. Never combine, split, skip, or reorder commits.
+- Implement **strictly one roadmap commit per checkpoint** in exact order `01 → 26`. Never combine, split, skip, or reorder commits.
 - Use the **exact** commit message string listed in `docs/ROADMAP.md` (e.g., `chore: init repo layout, python env, and offline UI vendor assets`).
 
 ## 2. Mandatory Pre-Commit Verification Gates
@@ -33,7 +33,7 @@ Abort and unstage immediately if any of the following appear in the staged diff:
   ```powershell
   git -c safe.directory=* -c user.name="ManuYT-dev" -c user.email="66548313+ManuYT-dev@users.noreply.github.com" commit -m "<exact roadmap message>"
   ```
-- Log a 1-line summary: `[NN/25] <short-sha> <exact roadmap message> — PASS (<gates>)` and proceed immediately to commit `NN + 1`.
+- Log a 1-line summary: `[NN/26] <short-sha> <exact roadmap message> — PASS (<gates>)` and proceed immediately to commit `NN + 1`.
 - **Never** run `git push`, `git commit --amend` on already-completed checkpoints, `git reset --hard` on committed work, or `--no-verify`.
 
 ## 5. Two-Strike Carbon Escalation (No Silent Bypasses)

@@ -4,7 +4,9 @@ LocalProd is a lightweight, open-source **local production parity tester** for w
 
 ## Canonical Docs & Skill
 - Spec: `@docs/SPEC.md`
-- 25-Commit Roadmap: `@docs/ROADMAP.md`
+- Staged Roadmap: `@docs/ROADMAP.md`
+- Testing Guide: `@docs/TESTING_YOUR_APP.md`
+- Technical Reference: `@docs/REFERENCE.md`
 - Model Routing: `@docs/MODEL_ROUTING.md`
 - Autonomous Build Skill: `.agents/skills/build-roadmap/SKILL.md`
 - Modular Always-On Rules: `.agents/rules/*.md`
@@ -27,7 +29,7 @@ LocalProd is a lightweight, open-source **local production parity tester** for w
 - **Python:** `Python 3.12.2` + `pip 26.2.1` (`uv`, `poetry`, and global `ruff` are NOT installed; install `ruff`, app deps, and dev deps into `.venv`).
 - **Docker:** CLI `29.7.2` + Compose `v5.3.1` (`C:\Program Files\Docker\cli-plugins\docker-compose.exe`).
   - Inside the sandbox, invoke Compose via `& "C:\Program Files\Docker\cli-plugins\docker-compose.exe"` (since `~/.docker/config.json` is blocked).
-  - Docker Desktop daemon is **currently offline** (`//./pipe/docker_engine`). Commits `01–11` run without it; Commits `12–25` require Docker Desktop running + `BypassSandbox: true`.
+  - Docker Desktop daemon is **currently offline** (`//./pipe/docker_engine`). Commits `01–11` run without it; Commits `12–26` require Docker Desktop running + `BypassSandbox: true`.
 - **Other Runtimes:** `Node.js v22.12.0` is strictly for `examples/node` (Commit `25`)—never use Node/npm for LocalProd's Web UI. Host `go` is NOT installed (`examples/go` builds inside Docker in Commit `25`).
 
 ## Always-On Core Invariants
@@ -36,9 +38,9 @@ LocalProd is a lightweight, open-source **local production parity tester** for w
 - **Offline Mission Control UI:** Zero-Node, zero external CDNs; `pytailwindcss` v4 compiled `webui/static/app.css`; vendored Alpine.js, Chart.js, `xterm.js` + `xterm-addon-fit`; CSP `default-src 'self'; script-src 'self' 'unsafe-eval'`; preserve `?mock=1` mode across all commits; `scrollWidth <= 1024` at `1024x768`.
 - **Docker & Ephemeral Tests:** Validate generated Compose via `docker compose config`; omit limits cleanly for `Unlimited`; emit service-root `mem_limit`+`memswap_limit` for Swap-Lock; pair `--memory` + `--memory-swap` on `docker update`; always emit `extra_hosts: ["host.docker.internal:host-gateway"]` on Caddy/Recorder; use block syntax `request_body { max_size ... }`; run `@pytest.mark.docker` on `-p localprod_test_<id>` (`18080`/`18443`) with `down -v --remove-orphans` and zero OS Root CA or `/etc/hosts` mutations.
 
-## Orchestrator Autonomous Commit Policy (`01 → 25`)
+## Orchestrator Autonomous Commit Policy (`01 → 26`)
 1. Resume from the next unfinished commit in `@docs/ROADMAP.md` by inspecting `git -c safe.directory=* log --oneline`.
-2. Execute **strictly one roadmap commit per checkpoint** in exact order `01 → 25`.
+2. Execute **strictly one roadmap commit per checkpoint** in exact order `01 → 26`.
 3. Run all active verification gates (`ruff`, `unit`, `ui` from `07+`, `docker compose config` from `11+`, `docker` from `12+`, and the commit's `*Verify:*` gate) plus a `git diff --cached` secret scan.
 4. Auto-stage and run `git -c safe.directory=* -c user.name="ManuYT-dev" -c user.email="66548313+ManuYT-dev@users.noreply.github.com" commit -m "<exact roadmap message>"` **with zero user approval pauses**, then proceed directly to the next commit. Never `git push` or `--no-verify`.
 5. **Two-Strike Escalation:** Halt immediately and escalate to `Orchestrator (Carbon)` if any checkpoint fails verification twice or Docker Desktop is offline at Commit `12+`.

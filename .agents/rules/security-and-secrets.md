@@ -5,7 +5,7 @@ description: "Loopback binding, Host allowlist, token/CSRF/WS-ticket auth, .env.
 
 # Security & Secret-Isolation Invariants
 
-These invariants take highest precedence across all 25 commits. Never weaken, skip, or bypass them.
+These invariants take highest precedence across all 26 commits. Never weaken, skip, or bypass them.
 
 ## 1. Local Web UI & WebSocket Self-Security
 - **Loopback Default:** Bind FastAPI/Uvicorn strictly to `127.0.0.1:8787` by default. Bind Caddy to `127.0.0.1:80/443` by default; rebind `0.0.0.0:80/443` only when the user enables opt-in `LAN Access`.

@@ -2286,7 +2286,7 @@
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-slate-200 dark:divide-[#1E293B]">
-                    <template x-for="spot in visibleHotspots" x-bind:key="spot.function">
+                    <template x-for="(spot, spotIdx) in visibleHotspots" x-bind:key="spot.function + ':' + spot.module + ':' + spotIdx">
                       <tr
                         class="transition hover:bg-slate-50/70 dark:hover:bg-[#172033]/40"
                         x-bind:class="selectedFlameFrame === spot.function ? 'bg-[#22D3EE]/10' : ''"

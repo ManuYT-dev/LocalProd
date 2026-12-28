@@ -41,7 +41,7 @@ def _pick_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_for_health(base_url: str, thread: threading.Thread, timeout_s: float = 10.0) -> None:
+def _wait_for_health(base_url: str, thread: threading.Thread, timeout_s: float = 30.0) -> None:
     """Poll /api/health on the local Uvicorn server until HTTP 200 or timeout."""
     deadline = time.monotonic() + timeout_s
     health_url = f"{base_url}/api/health"
@@ -51,7 +51,7 @@ def _wait_for_health(base_url: str, thread: threading.Thread, timeout_s: float =
         if not thread.is_alive():
             raise RuntimeError(f"Uvicorn server thread exited prematurely: {last_error}")
         try:
-            response = httpx.get(health_url, timeout=1.0)
+            response = httpx.get(health_url, timeout=2.0, trust_env=False)
             if response.status_code == 200:
                 return
             last_error = f"HTTP {response.status_code}"

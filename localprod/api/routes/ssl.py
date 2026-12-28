@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import Field
 
@@ -149,7 +150,8 @@ async def download_root_ca(slug: str, request: Request) -> Response:
     compose_project = manager.resolve_compose_project(valid_slug)
 
     try:
-        pem_bytes = extract_root_ca(
+        pem_bytes = await run_in_threadpool(
+            extract_root_ca,
             compose_project,
             pki_volume=DEFAULT_PKI_VOLUME,
             runner=manager._runner,
@@ -178,7 +180,7 @@ async def get_ssl_helpers(
     store = _get_store(request)
     valid_slug, project = _load_project_or_http_error(store, slug)
 
-    try:
+    def _build_helpers() -> tuple[str | None, dict[str, str], dict[str, Any] | None]:
         resolved_ip = lan_ip.strip() if (lan_ip is not None and lan_ip.strip()) else detect_lan_ip()
         helpers = build_trust_helpers(
             project.domain,
@@ -190,6 +192,10 @@ async def get_ssl_helpers(
         attach_check = (
             check_linux_attach_loopback(project.app_port) if project.mode == "attach" else None
         )
+        return resolved_ip, helpers, attach_check
+
+    try:
+        resolved_ip, helpers, attach_check = await run_in_threadpool(_build_helpers)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -239,68 +245,75 @@ async def set_project_lan_access(
     manager = _get_docker_manager(request)
     valid_slug, project = _load_project_or_http_error(store, slug)
 
-    try:
-        updated_project = store.save_project(
-            project.model_copy(update={"lan_access": payload.enabled})
-        )
-        qr_payload = _build_qr_payload(
-            updated_project,
-            lan_ip=payload.lan_ip,
-            https_port=payload.https_port,
-        )
-        effective_lan_ip = qr_payload["lan_ip"] if updated_project.lan_access else None
-        bind_host = "0.0.0.0" if updated_project.lan_access else "127.0.0.1"
-
-        resolved_project_dir, resolved_runtime_dir = manager.resolve_runtime_dir(updated_project)
-        secrets_candidate = resolved_runtime_dir.parent / ENV_SECRETS_FILENAME
-        include_env_file = secrets_candidate.is_file()
-
-        write_runtime_configs(
-            updated_project,
-            resolved_runtime_dir,
-            project_dir=resolved_project_dir,
-            lan_ip=effective_lan_ip,
-            bind_host=bind_host,
-            include_env_file=include_env_file,
-            env_secrets_path=f"../{ENV_SECRETS_FILENAME}",
-        )
-        caddyfile_text = render_caddyfile(
-            updated_project,
-            lan_ip=effective_lan_ip,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    cp_name = manager.resolve_compose_project(valid_slug)
-    reloaded = False
-    caddy_running = False
-    try:
-        manager.find_running_container_id(
-            valid_slug,
-            "caddy",
-            profiles=updated_project.profiles,
-            compose_project=cp_name,
-        )
-        caddy_running = True
-    except DockerError:
-        caddy_running = False
-
-    if caddy_running:
+    def _apply_lan() -> LanAccessResponse:
         try:
-            manager.reload_caddy(
-                cp_name,
-                runtime_dir=resolved_runtime_dir,
-                caddyfile_content=caddyfile_text,
+            updated_project = store.save_project(
+                project.model_copy(update={"lan_access": payload.enabled})
             )
-            reloaded = True
-        except DockerError as exc:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+            qr_payload = _build_qr_payload(
+                updated_project,
+                lan_ip=payload.lan_ip,
+                https_port=payload.https_port,
+            )
+            effective_lan_ip = qr_payload["lan_ip"] if updated_project.lan_access else None
+            bind_host = "0.0.0.0" if updated_project.lan_access else "127.0.0.1"
 
-    states = manager.get_service_states(updated_project, compose_project=cp_name)
-    return LanAccessResponse(
-        **qr_payload,
-        bind_host=bind_host,
-        caddyfile=caddyfile_text,
-        reloaded=reloaded,
-        services=states,
-    )
+            resolved_project_dir, resolved_runtime_dir = manager.resolve_runtime_dir(
+                updated_project
+            )
+            secrets_candidate = resolved_runtime_dir.parent / ENV_SECRETS_FILENAME
+            include_env_file = secrets_candidate.is_file()
+
+            write_runtime_configs(
+                updated_project,
+                resolved_runtime_dir,
+                project_dir=resolved_project_dir,
+                lan_ip=effective_lan_ip,
+                bind_host=bind_host,
+                include_env_file=include_env_file,
+                env_secrets_path=f"../{ENV_SECRETS_FILENAME}",
+            )
+            caddyfile_text = render_caddyfile(
+                updated_project,
+                lan_ip=effective_lan_ip,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        cp_name = manager.resolve_compose_project(valid_slug)
+        reloaded = False
+        caddy_running = False
+        try:
+            manager.find_running_container_id(
+                valid_slug,
+                "caddy",
+                profiles=updated_project.profiles,
+                compose_project=cp_name,
+            )
+            caddy_running = True
+        except DockerError:
+            caddy_running = False
+
+        if caddy_running:
+            try:
+                manager.reload_caddy(
+                    cp_name,
+                    runtime_dir=resolved_runtime_dir,
+                    caddyfile_content=caddyfile_text,
+                )
+                reloaded = True
+            except DockerError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+                ) from exc
+
+        states = manager.get_service_states(updated_project, compose_project=cp_name)
+        return LanAccessResponse(
+            **qr_payload,
+            bind_host=bind_host,
+            caddyfile=caddyfile_text,
+            reloaded=reloaded,
+            services=states,
+        )
+
+    return await run_in_threadpool(_apply_lan)

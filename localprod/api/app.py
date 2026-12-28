@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import html
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Final, Literal
 
 from fastapi import Body, Depends, FastAPI, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -183,12 +186,23 @@ def create_app(
         history_store if history_store is not None else HistoryStore(project_store=store)
     )
 
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if persist_token:
+            await run_in_threadpool(active_load_manager.prewarm)
+        try:
+            yield
+        finally:
+            if persist_token:
+                await run_in_threadpool(active_load_manager.shutdown)
+
     fastapi_app = FastAPI(
         title="LocalProd",
         version=__version__,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
     fastapi_app.state.session_auth = auth
     fastapi_app.state.ws_ticket_store = ticket_store
@@ -246,7 +260,7 @@ def create_app(
         app_port: Annotated[int, Query(ge=1, le=65535)] = 8000,
     ) -> PrecheckResult:
         """Run Docker, Compose v2, RAM headroom, port conflict, and rootless Linux pre-checks."""
-        return run_prechecks(app_port=app_port)
+        return await run_in_threadpool(run_prechecks, app_port=app_port)
 
     @fastapi_app.post(
         "/api/auth/ws-ticket",

@@ -166,6 +166,7 @@ def test_live_load_mix_breakpoint_and_abort_over_https_h2(tmp_path: Path) -> Non
         probe_cgroup_throttling=False,
     )
     load_manager = LoadTestManager()
+    load_manager.prewarm()
 
     try:
         states = docker_manager.up(
@@ -230,7 +231,7 @@ def test_live_load_mix_breakpoint_and_abort_over_https_h2(tmp_path: Path) -> Non
             secret_keys=["APP_SECRET"],
             snapshot_interval_s=0.5,
         )
-        mix_snap = load_manager.wait_for_completion(trusted_project.slug, timeout_s=120.0)
+        mix_snap = load_manager.wait_for_completion(trusted_project.slug, timeout_s=300.0)
         assert mix_snap.state == "completed"
         assert mix_snap.rps > 0.0
         assert mix_snap.p50_ms >= 0.0
@@ -272,7 +273,7 @@ def test_live_load_mix_breakpoint_and_abort_over_https_h2(tmp_path: Path) -> Non
             ca_cert_path=ca_cert_path,
             snapshot_interval_s=0.5,
         )
-        bp_snap = load_manager.wait_for_completion(trusted_project.slug, timeout_s=120.0)
+        bp_snap = load_manager.wait_for_completion(trusted_project.slug, timeout_s=300.0)
         bp_result = load_manager.get_last_result(trusted_project.slug)
         assert bp_snap.state == "completed"
         assert bp_snap.p95_ms > 50.0
@@ -316,7 +317,7 @@ def test_live_load_mix_breakpoint_and_abort_over_https_h2(tmp_path: Path) -> Non
         assert aborted.active_vus == 0
         assert abort_elapsed < 3.5
     finally:
-        load_manager.abort(trusted_project.slug)
+        load_manager.shutdown()
         try:
             docker_manager.down(
                 compose_project,

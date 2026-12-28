@@ -358,6 +358,8 @@
         _loadInterval: null,
         _liveLoadPoller: null,
         _liveLoadPollInFlight: false,
+        _liveServicePollTimer: null,
+        _liveServicePollInFlight: false,
         _loadTickCount: 0,
 
         // View 5: Profiler (Spark) transient UI state
@@ -439,10 +441,12 @@
             this.syncSettingsFromProject();
             if (!this.mockMode && this.activeProjectSlug) {
               this.refreshSslState(this.activeProjectSlug);
+              this._startLiveServicePoller();
             }
             window.addEventListener("beforeunload", () => {
               this._stopMockLoadTicker();
               this._stopLiveLoadPoller();
+              this._stopLiveServicePoller();
               this._stopLogStream();
               if (window.LocalProdTerminal && typeof window.LocalProdTerminal.dispose === "function") {
                 window.LocalProdTerminal.dispose();
@@ -973,35 +977,144 @@
         },
 
         /**
+         * Start live 2.5s Control Panel service telemetry polling (CPU%, RAM, THROTTLED, OOM 137).
+         */
+        _startLiveServicePoller() {
+          if (this.mockMode || this._liveServicePollTimer) {
+            return;
+          }
+          this._liveServicePollTimer = window.setInterval(async () => {
+            if (this.mockMode || !this.activeProjectSlug || this._liveServicePollInFlight) {
+              return;
+            }
+            const targetSlug = this.activeProjectSlug;
+            this._liveServicePollInFlight = true;
+            try {
+              const services = await window.LocalProdApi.getServices(targetSlug);
+              if (this.activeProjectSlug === targetSlug && Array.isArray(services)) {
+                this.servicesByProject[targetSlug] = services;
+              }
+            } catch (_err) {
+              // Ignore transient polling failures while stack switches or daemon restarts.
+            } finally {
+              this._liveServicePollInFlight = false;
+            }
+          }, 2500);
+        },
+
+        /**
+         * Stop live Control Panel service telemetry polling cleanly.
+         */
+        _stopLiveServicePoller() {
+          if (this._liveServicePollTimer) {
+            window.clearInterval(this._liveServicePollTimer);
+            this._liveServicePollTimer = null;
+          }
+          this._liveServicePollInFlight = false;
+        },
+
+        /**
+         * Hydrate live project data in two small <=3-request batches so Chromium keeps
+         * HTTP/1.1 sockets free for interactive clicks during rapid project switching.
+         * @param {string} activeSlug
+         */
+        async _hydrateActiveProjectState(activeSlug) {
+          if (this.mockMode || !activeSlug || this.activeProjectSlug !== activeSlug) {
+            return;
+          }
+          const [svcRes, caddyRes, flowsRes] = await Promise.allSettled([
+            window.LocalProdApi.getServices(activeSlug),
+            window.LocalProdApi.getCaddyfile(activeSlug),
+            window.LocalProdApi.getFlows(activeSlug),
+          ]);
+          if (this.activeProjectSlug !== activeSlug) {
+            return;
+          }
+          if (svcRes.status === "fulfilled" && Array.isArray(svcRes.value)) {
+            this.servicesByProject[activeSlug] = svcRes.value;
+          } else {
+            this.servicesByProject[activeSlug] = [];
+          }
+          if (caddyRes.status === "fulfilled" && caddyRes.value) {
+            this.caddyfilePreview[activeSlug] = caddyRes.value.caddyfile || "";
+          } else {
+            this.caddyfilePreview[activeSlug] = "";
+          }
+          if (flowsRes.status === "fulfilled" && Array.isArray(flowsRes.value)) {
+            this.flows = flowsRes.value;
+            this.selectedFlowId = this.flows[0] ? this.flows[0].id : "";
+            this.personaDraft.flow_id = this.selectedFlowId;
+          } else {
+            this.flows = [];
+            this.selectedFlowId = "";
+          }
+
+          if (this.activeProjectSlug !== activeSlug) {
+            return;
+          }
+          const [profRes, histRes] = await Promise.allSettled([
+            window.LocalProdApi.getProfile(activeSlug),
+            window.LocalProdApi.getHistory(activeSlug),
+            this.refreshSslState(activeSlug),
+          ]);
+          if (this.activeProjectSlug !== activeSlug) {
+            return;
+          }
+          if (profRes.status === "fulfilled" && profRes.value) {
+            this.profile = profRes.value.profile || null;
+          } else {
+            this.profile = null;
+          }
+          if (histRes.status === "fulfilled" && histRes.value && Array.isArray(histRes.value.history)) {
+            this.history = histRes.value.history;
+            this.runAId = this.history[0] ? this.history[0].id : "";
+            this.runBId = this.history[1] ? this.history[1].id : this.runAId;
+          } else {
+            this.history = [];
+            this.runAId = "";
+            this.runBId = "";
+          }
+        },
+
+        /**
          * Perform project switch through apiClient and update local state.
          * @param {string} targetSlug
          * @param {boolean} stopCurrent
+         * @param {boolean} [skipActivateApi=false]
          */
-        async executeProjectSwitch(targetSlug, stopCurrent) {
+        async executeProjectSwitch(targetSlug, stopCurrent, skipActivateApi) {
           try {
-            const result = await window.LocalProdApi.switchProject(targetSlug, stopCurrent);
-            this.activeProjectSlug = result.active_project_slug;
-            if (result.services) {
-              this.servicesByProject = result.services;
-            } else if (!this.mockMode && this.activeProjectSlug) {
-              try {
-                this.servicesByProject[this.activeProjectSlug] =
-                  await window.LocalProdApi.getServices(this.activeProjectSlug);
-              } catch (_svcErr) {
-                this.servicesByProject[this.activeProjectSlug] = [];
-              }
-              try {
-                const caddyRes = await window.LocalProdApi.getCaddyfile(this.activeProjectSlug);
-                this.caddyfilePreview[this.activeProjectSlug] =
-                  (caddyRes && caddyRes.caddyfile) || "";
-              } catch (_caddyErr) {
-                this.caddyfilePreview[this.activeProjectSlug] = "";
-              }
+            let activeSlug = targetSlug;
+            let result = null;
+            if (this.mockMode || !skipActivateApi) {
+              result = await window.LocalProdApi.switchProject(targetSlug, stopCurrent);
+              activeSlug = result.active_project_slug;
             }
+            this.activeProjectSlug = activeSlug;
             const switched = this.activeProject;
             this.syncSettingsFromProject();
-            if (!this.mockMode && this.activeProjectSlug) {
-              this.refreshSslState(this.activeProjectSlug);
+
+            if (result && result.services) {
+              this.servicesByProject = result.services;
+            } else if (!this.mockMode && activeSlug) {
+              this.smokeChecks = [];
+              this.loadSnapshot = {
+                state: "idle",
+                rps: 0,
+                p50_ms: 0,
+                p95_ms: 0,
+                p99_ms: 0,
+                error_rate_pct: 0,
+                active_vus: 0,
+                cpu_pct: 0,
+                ram_mb: 0,
+                worker_starvation: false,
+                series: [],
+                failures: [],
+              };
+              this.isLoadRunning = false;
+              this._startLiveServicePoller();
+              void this._hydrateActiveProjectState(activeSlug);
             }
             this.showToast(
               (stopCurrent ? "Stopped previous stack and switched to " : "Switched to ") +
@@ -1533,10 +1646,30 @@
         },
 
         /**
-         * Open the mock active Celery/RQ task inspector for the background worker.
+         * Open the active Celery/RQ task inspector for the background worker.
          * @param {object} svc
          */
-        openWorkerInspect(svc) {
+        async openWorkerInspect(svc) {
+          if (!this.mockMode && this.activeProjectSlug) {
+            try {
+              const res = await window.LocalProdApi.inspectWorkerActive(this.activeProjectSlug);
+              const rawTasks = Array.isArray(res && res.active_tasks) ? res.active_tasks : [];
+              this.workerInspectDrawer = {
+                serviceName: svc ? svc.name : "Background Worker",
+                queue: (res && res.kind ? res.kind : "worker") + " (live inspect)",
+                tasks: rawTasks.map((t, idx) => ({
+                  id: String(t.id || ("task-" + idx)),
+                  name: String(t.name || t.func_name || "unknown"),
+                  state: String(t.state || "active"),
+                  runtime: t.runtime ? String(t.runtime) : (t.time_start ? "running" : "—"),
+                })),
+              };
+              return;
+            } catch (err) {
+              this.showToast(err instanceof Error ? err.message : String(err), "rose");
+              return;
+            }
+          }
           this.workerInspectDrawer = {
             serviceName: svc ? svc.name : "Background Worker",
             queue: "celery (redis db=0)",
@@ -2662,7 +2795,7 @@
               }
             }
             if (res && res.switched_slug && this.projects.some((p) => p.slug === res.switched_slug)) {
-              await this.executeProjectSwitch(res.switched_slug, false);
+              await this.executeProjectSwitch(res.switched_slug, false, !this.mockMode);
               this.showToast(
                 "Launched " + demo.name + " (" + demo.domain + " :" + demo.port + ").",
                 "emerald"

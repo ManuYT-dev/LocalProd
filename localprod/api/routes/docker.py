@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import Field
 
@@ -140,7 +141,7 @@ async def get_project_services(slug: str, request: Request) -> list[ServiceState
     store = _get_store(request)
     manager = _get_docker_manager(request)
     _, project = _load_project_or_http_error(store, slug)
-    return manager.get_service_states(project)
+    return await run_in_threadpool(manager.get_service_states, project)
 
 
 @router.post(
@@ -169,7 +170,7 @@ async def start_project_stack(
             detail="Workspace trust approval is required before starting this project.",
         )
 
-    try:
+    def _start() -> StackLifecycleResponse | JSONResponse:
         guard = manager.switch_active_stack(valid_slug, stop_current=req.stop_current)
         if guard.get("conflict"):
             return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=guard)
@@ -181,6 +182,9 @@ async def start_project_stack(
             compose_project=manager.compose_project_name(valid_slug),
             services=services,
         )
+
+    try:
+        return await run_in_threadpool(_start)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except DockerError as exc:
@@ -199,7 +203,7 @@ async def stop_project_stack(slug: str, request: Request) -> StackLifecycleRespo
     valid_slug, project = _load_project_or_http_error(store, slug)
     cp_name = manager.compose_project_name(valid_slug)
 
-    try:
+    def _stop() -> StackLifecycleResponse:
         _, runtime_dir = manager.resolve_runtime_dir(project)
         manager.stop(cp_name, runtime_dir=runtime_dir)
         services = manager.get_service_states(project, compose_project=cp_name)
@@ -208,6 +212,9 @@ async def stop_project_stack(slug: str, request: Request) -> StackLifecycleRespo
             compose_project=cp_name,
             services=services,
         )
+
+    try:
+        return await run_in_threadpool(_stop)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except DockerError as exc:
@@ -248,7 +255,8 @@ async def execute_service_action(
         )
 
     cp_name = manager.compose_project_name(valid_slug)
-    try:
+
+    def _run_action() -> ServiceActionResponse:
         _, runtime_dir = manager.resolve_runtime_dir(project)
         if payload.action == "start":
             manager.start_service(cp_name, service, runtime_dir=runtime_dir)
@@ -295,6 +303,9 @@ async def execute_service_action(
             services=states,
             logs=logs,
         )
+
+    try:
+        return await run_in_threadpool(_run_action)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except DockerError as exc:
@@ -314,10 +325,13 @@ async def get_service_logs(
     valid_slug, project = _load_project_or_http_error(store, slug)
     cp_name = manager.compose_project_name(valid_slug)
 
-    try:
+    def _read_logs() -> ServiceLogsResponse:
         _, runtime_dir = manager.resolve_runtime_dir(project)
         lines = manager.get_logs(cp_name, service, tail=tail, runtime_dir=runtime_dir)
         return ServiceLogsResponse(slug=valid_slug, service=service, lines=lines)
+
+    try:
+        return await run_in_threadpool(_read_logs)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -388,7 +402,8 @@ async def update_service_resources(
         )
 
     cp_name = manager.compose_project_name(valid_slug)
-    try:
+
+    def _update_resources() -> dict[str, Any]:
         result = manager.update_container_resources(
             cp_name,
             service,
@@ -405,6 +420,9 @@ async def update_service_resources(
             "project": refreshed_project.model_dump(mode="json"),
             "services": [item.model_dump(mode="json") for item in states],
         }
+
+    try:
+        return await run_in_threadpool(_update_resources)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except DockerError as exc:

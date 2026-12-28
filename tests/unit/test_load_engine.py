@@ -28,7 +28,11 @@ from localprod.load.metrics import (
     summarize_samples,
 )
 from localprod.load.transport import AsyncLocalProdLoopbackTransport
-from localprod.load.worker import execute_load_async, run_load_worker_process
+from localprod.load.worker import (
+    execute_load_async,
+    run_load_worker_daemon,
+    run_load_worker_process,
+)
 from localprod.models import (
     FlowDefinition,
     FlowStep,
@@ -694,3 +698,85 @@ def test_load_api_routes_auth_and_instant_abort(
         assert aborted["state"] == "aborted"
         assert aborted["active_vus"] == 0
         assert abort_elapsed < 4.0
+
+
+def test_run_load_worker_daemon_handles_sequential_jobs_and_abort(
+    ephemeral_http_server: _EphemeralAsyncHttpServer,
+) -> None:
+    """Verify persistent standby daemon isolates run tokens across sequential mix/abort/mix."""
+    job_q: queue.Queue[Any] = queue.Queue()
+    snap_q: queue.Queue[Any] = queue.Queue()
+    abort_evt = threading.Event()
+
+    worker_thread = threading.Thread(
+        target=run_load_worker_daemon,
+        args=(job_q, snap_q, abort_evt),
+        daemon=True,
+    )
+    worker_thread.start()
+
+    flow = FlowDefinition(
+        id="flow-daemon-health",
+        name="Daemon Health",
+        source="manual",
+        steps=[FlowStep(id="s1", method="GET", path="/health", status_expected=200)],
+    )
+
+    def _make_payload(duration_s: int) -> dict[str, Any]:
+        cfg = LoadTestConfig(
+            mode="mix",
+            ramp_up_s=0,
+            duration_s=duration_s,
+            personas=[
+                PersonaConfig(
+                    id="p-d",
+                    name="Users",
+                    flow_id=flow.id,
+                    virtual_users=1,
+                    think_time_s=0.02,
+                )
+            ],
+        )
+        return {
+            "domain": "daemon.internal",
+            "https_port": ephemeral_http_server.port,
+            "use_tls": False,
+            "target_base_url": ephemeral_http_server.base_url,
+            "config": cfg.model_dump(mode="json"),
+            "flows": [flow.model_dump(mode="json")],
+            "snapshot_interval_s": 0.2,
+        }
+
+    def _wait_final(token: str, timeout_s: float = 10.0) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            msg = snap_q.get(timeout=timeout_s)
+            if msg.get("run_token") == token and msg.get("final"):
+                return msg
+        raise TimeoutError(f"Did not receive final snapshot for {token}")
+
+    try:
+        # 1. Normal completion.
+        job_q.put(("tok-1", _make_payload(1)))
+        res1 = _wait_final("tok-1")
+        assert res1["state"] == "completed"
+        assert res1["total_requests"] >= 1
+
+        # 2. Cooperative abort leaves daemon alive for next job.
+        job_q.put(("tok-2", _make_payload(15)))
+        time.sleep(0.25)
+        abort_evt.set()
+        res2 = _wait_final("tok-2")
+        assert res2["state"] == "aborted"
+        assert res2["active_vus"] == 0
+        abort_evt.clear()
+
+        # 3. Clean follow-up job with zero leaked abort state.
+        job_q.put(("tok-3", _make_payload(1)))
+        res3 = _wait_final("tok-3")
+        assert res3["state"] == "completed"
+        assert res3["total_requests"] >= 1
+    finally:
+        job_q.put(None)
+        worker_thread.join(timeout=3.0)
+    assert not worker_thread.is_alive()

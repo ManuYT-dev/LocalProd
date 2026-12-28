@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
@@ -260,7 +261,7 @@ async def activate_project(
 ) -> ProjectActivateResponse:
     """Switch the active project in `registry.json` (optionally stopping any running stack)."""
     store = _get_store(request)
-    try:
+    def _activate() -> ProjectActivateResponse:
         valid_slug = store.set_active_project(slug)
         if payload is not None and payload.stop_current:
             manager = getattr(request.app.state, "docker_manager", None)
@@ -268,6 +269,9 @@ async def activate_project(
                 manager.switch_active_stack(valid_slug, stop_current=True)
         project = store.get_project(valid_slug, mask_secrets=True)
         return ProjectActivateResponse(active_project_slug=valid_slug, project=project)
+
+    try:
+        return await run_in_threadpool(_activate)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except FileNotFoundError as exc:

@@ -213,13 +213,8 @@
           caddyPreviewMap[activeSlug] = "";
         }
         try {
-          const flowsRes = await this._request(
-            "/api/projects/" + encodeURIComponent(activeSlug) + "/flows",
-            { method: "GET", headers: this._buildHeaders(false) },
-            (state) => ({ slug: activeSlug, flows: deepClone(state.flows || []) }),
-            { fallbackOn404: false }
-          );
-          flowsList = (flowsRes && Array.isArray(flowsRes.flows)) ? flowsRes.flows : [];
+          const flowsRes = await this.getFlows(activeSlug);
+          flowsList = Array.isArray(flowsRes) ? flowsRes : [];
         } catch (_flowsErr) {
           flowsList = [];
         }
@@ -250,7 +245,16 @@
         services: servicesMap,
         smoke_checks: [],
         flows: flowsList,
-        load_config: null,
+        load_config: {
+          mode: "mix",
+          ramp_up_s: 5,
+          duration_s: 20,
+          step_users: 5,
+          step_interval_s: 5,
+          p95_threshold_ms: 500.0,
+          error_rate_threshold_pct: 2.0,
+          personas: [],
+        },
         load_snapshot: null,
         profile: latestProfile,
         history: historyList,
@@ -258,6 +262,21 @@
         caddyfile_preview: caddyPreviewMap,
         logs: {},
       };
+    }
+
+    /**
+     * Fetch saved recorded/imported flows for a project.
+     * @param {string} slug
+     * @returns {Promise<Array<object>>}
+     */
+    async getFlows(slug) {
+      const res = await this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/flows",
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => ({ slug: slug, flows: deepClone(state.flows || []) }),
+        { fallbackOn404: false }
+      );
+      return (res && Array.isArray(res.flows)) ? res.flows : [];
     }
 
     /**
