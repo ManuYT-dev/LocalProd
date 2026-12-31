@@ -521,7 +521,25 @@ def test_smoke_trust_flow_har_and_demos(ui_page: Page) -> None:
     ui_page.locator("#btn-close-redaction-modal").click()
     expect(redaction_modal).to_be_hidden()
 
-    # 3. Demo Apps: Verify all 5 multi-framework cards render.
+    # Regression: newly imported flow stays visually selected in #select-active-flow.
+    active_flow_select = ui_page.locator("#select-active-flow")
+    expect(active_flow_select).to_have_value(re.compile(r"^flow-har-"))
+
+    # Regression: choosing a non-first flow in + Add Persona preserves selection in the added row.
+    ui_page.locator('[data-nav-tab="load"]').click()
+    expect(ui_page.locator("#view-load")).to_be_visible()
+    flow_options = ui_page.locator("#input-persona-flow option")
+    option_count = flow_options.count()
+    assert option_count >= 2
+    second_flow_id = flow_options.nth(1).get_attribute("value")
+    assert second_flow_id
+    ui_page.locator("#input-persona-name").fill("Regression Readers")
+    ui_page.locator("#input-persona-flow").select_option(second_flow_id)
+    ui_page.locator("#btn-add-persona").click()
+    added_row_select = ui_page.get_by_label("Flow for Regression Readers")
+    expect(added_row_select).to_have_value(second_flow_id)
+
+    # 3. Demo Apps: Verify all 6 multi-framework cards render.
     ui_page.locator('[data-nav-tab="demos"]').click()
     expect(ui_page.locator("#view-demos")).to_be_visible()
     expect(ui_page.locator("[data-demo-card]")).to_have_count(6)

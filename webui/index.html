@@ -1427,7 +1427,11 @@
                       x-on:change="selectFlow($event.target.value)"
                     >
                       <template x-for="flow in flows" x-bind:key="flow.id">
-                        <option x-bind:value="flow.id" x-text="flow.name + ' (' + flow.steps.length + ')'"></option>
+                        <option
+                          x-bind:value="flow.id"
+                          x-bind:selected="Boolean(activeFlow && activeFlow.id === flow.id)"
+                          x-text="flow.name + ' (' + flow.steps.length + ')'"
+                        ></option>
                       </template>
                     </select>
                   </label>
@@ -1998,7 +2002,11 @@
                             x-bind:aria-label="'Flow for ' + persona.name"
                           >
                             <template x-for="flow in flows" x-bind:key="flow.id">
-                              <option x-bind:value="flow.id" x-text="flow.name"></option>
+                              <option
+                                x-bind:value="flow.id"
+                                x-bind:selected="persona.flow_id === flow.id"
+                                x-text="flow.name"
+                              ></option>
                             </template>
                           </select>
                         </td>
@@ -2055,9 +2063,14 @@
                     id="input-persona-flow"
                     class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-[11px] dark:border-[#1E293B] dark:bg-[#121826]"
                     x-model="personaDraft.flow_id"
+                    x-on:change="personaDraft.flow_id = $event.target.value"
                   >
                     <template x-for="flow in flows" x-bind:key="flow.id">
-                      <option x-bind:value="flow.id" x-text="flow.name"></option>
+                      <option
+                        x-bind:value="flow.id"
+                        x-bind:selected="personaDraft.flow_id === flow.id"
+                        x-text="flow.name"
+                      ></option>
                     </template>
                   </select>
                 </div>
