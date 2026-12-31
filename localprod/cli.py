@@ -512,14 +512,27 @@ def profile(
         Path | None, typer.Option("--path", help="Target repository directory.")
     ] = None,
     slug: str | None = typer.Option(None, "--slug", help="Registered project slug."),
-    tool: str = typer.Option("py-spy", "--tool", help="py-spy or memray"),
+    tool: str = typer.Option(
+        "py-spy",
+        "--tool",
+        help="py-spy, memray, pprof-cpu, or pprof-heap",
+    ),
     duration: int = typer.Option(15, "--duration", min=1, max=120),
 ) -> None:
-    """Capture a Python CPU (`py-spy`) or memory (`memray`) profile from the CLI."""
+    """Capture a Python (`py-spy`/`memray`) or Go (`pprof-cpu`/`pprof-heap`) profile."""
     console = _make_console()
-    norm_tool = tool.strip().lower()
-    if norm_tool not in {"py-spy", "memray"}:
-        console.print("[bold red]Unsupported profiler tool.[/bold red] Use py-spy or memray.")
+    tool_map: dict[str, Literal["py-spy", "memray", "pprof-cpu", "pprof-heap"]] = {
+        "py-spy": "py-spy",
+        "memray": "memray",
+        "pprof-cpu": "pprof-cpu",
+        "pprof-heap": "pprof-heap",
+    }
+    selected_tool = tool_map.get(tool.strip().lower())
+    if selected_tool is None:
+        console.print(
+            "[bold red]Unsupported profiler tool.[/bold red] "
+            "Use py-spy, memray, pprof-cpu, or pprof-heap."
+        )
         raise typer.Exit(code=2)
     try:
         project, _, _ = load_cli_project(path, slug=slug)
@@ -528,7 +541,7 @@ def profile(
         res = profiler.capture(
             manager,
             project,
-            tool="memray" if norm_tool == "memray" else "py-spy",
+            tool=selected_tool,
             duration_s=duration,
         )
     except (CliConfigError, ProfilerError, DockerError, ValueError) as exc:

@@ -31,8 +31,8 @@
       body: "Replay recorded persona flows with isolated cookie jars and CSRF tokens in a dedicated worker process. Use the rose Abort kill-switch in the top bar at any time to stop traffic immediately.",
     },
     profiler: {
-      title: "Python Spark-Style Profiler",
-      body: "Capture 15-30s CPU flamegraphs with the non-privileged py-spy sidecar (works on untouched custom Dockerfiles) or inspect memory allocations via the opt-in memray Compose override.",
+      title: "Spark-Style CPU & Heap Profiler (Python & Go)",
+      body: "Capture 15-30s Python CPU flamegraphs with the non-privileged py-spy sidecar, inspect Python allocations via memray, or profile Go apps with opt-in internal net/http/pprof CPU & heap captures.",
     },
     history: {
       title: "Run History & Diffing",
@@ -1165,6 +1165,14 @@
             this.profile = profRes.value.profile || null;
           } else {
             this.profile = null;
+          }
+          if (this.profile && this.profile.tool) {
+            this.profilerTool = this.profile.tool;
+          } else {
+            const fw = this.activeProject
+              ? String(this.activeProject.framework || "").trim().toLowerCase()
+              : "";
+            this.profilerTool = (fw === "go" || fw === "golang") ? "pprof-cpu" : "py-spy";
           }
           if (histRes.status === "fulfilled" && histRes.value && Array.isArray(histRes.value.history)) {
             this.history = histRes.value.history;
@@ -3356,17 +3364,20 @@
           return "border-slate-300 bg-slate-100 text-slate-700 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300";
         },
 
-        // ---- View 5: Spark-Style Profiler (py-spy / memray) ----
+        // ---- View 5: Spark-Style Profiler (py-spy / memray / Go pprof) ----
 
         /**
-         * Trigger a CPU (py-spy) or memory (memray) profile capture via apiClient.
-         * @param {"py-spy"|"memray"} [overrideTool]
+         * Trigger a Python (`py-spy`/`memray`) or Go (`pprof-cpu`/`pprof-heap`) profile capture.
+         * @param {"py-spy"|"memray"|"pprof-cpu"|"pprof-heap"} [overrideTool]
          */
         async captureProfile(overrideTool) {
           if (!this.activeProjectSlug) {
             return;
           }
-          const tool = overrideTool === "memray" ? "memray" : (overrideTool === "py-spy" ? "py-spy" : this.profilerTool);
+          const validTools = ["py-spy", "memray", "pprof-cpu", "pprof-heap"];
+          const tool = validTools.includes(overrideTool)
+            ? overrideTool
+            : (validTools.includes(this.profilerTool) ? this.profilerTool : "py-spy");
           const duration = Math.max(5, Math.min(120, Number.parseInt(String(this.profilerDurationS || 20), 10) || 20));
           this.profilerTool = tool;
           this.profilerDurationS = duration;
@@ -3387,7 +3398,7 @@
             this.activeTab = "profiler";
             this.showToast(
               "Captured " + tool + " profile (" + duration + "s, " + (this.profile ? this.profile.total_samples : 0) + " samples).",
-              tool === "memray" ? "amber" : "cyan"
+              (tool === "memray" || tool === "pprof-heap") ? "amber" : "cyan"
             );
           } catch (err) {
             this.showToast(err instanceof Error ? err.message : String(err), "rose");
@@ -3412,9 +3423,15 @@
             "bg-[#F43F5E]/80 hover:bg-[#F43F5E] text-white border-[#F43F5E]",
             "bg-sky-400/80 hover:bg-sky-400 text-slate-950 border-sky-400",
           ];
-          const rootLabel = this.profile && this.profile.tool === "memray"
-            ? "root (Python allocator)"
-            : "root (gunicorn worker)";
+          const toolName = this.profile ? this.profile.tool : "";
+          let rootLabel = "root (gunicorn worker)";
+          if (toolName === "memray") {
+            rootLabel = "root (Python allocator)";
+          } else if (toolName === "pprof-cpu") {
+            rootLabel = "root (Go pprof CPU)";
+          } else if (toolName === "pprof-heap") {
+            rootLabel = "root (Go pprof heap)";
+          }
           const rows = [
             [
               {
@@ -3658,6 +3675,10 @@
           }
           this.settingsDomainDraft = proj.domain || "";
           this.settingsCustomUploadMb = Number(proj.max_upload_mb || 10);
+          if (!this.profile) {
+            const fw = String(proj.framework || "").trim().toLowerCase();
+            this.profilerTool = (fw === "go" || fw === "golang") ? "pprof-cpu" : "py-spy";
+          }
         },
 
         /**

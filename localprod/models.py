@@ -278,7 +278,7 @@ class LoadTestSnapshot(LocalProdModel):
 
 
 class ProfileHotspot(LocalProdModel):
-    """Single top-function hotspot row from a py-spy or memray profile."""
+    """Single top-function hotspot row from a py-spy, memray, or Go pprof profile."""
 
     function: str = Field(min_length=1, description="Function or symbol name.")
     module: str = Field(min_length=1, description="Source file or module path.")
@@ -291,7 +291,10 @@ class ProfileResult(LocalProdModel):
     """Spark-style CPU or memory profiling capture metadata and hotspots."""
 
     id: str = Field(min_length=1, description="Unique profile run identifier.")
-    tool: Literal["py-spy", "memray"] = Field(default="py-spy", description="Profiler backend.")
+    tool: Literal["py-spy", "memray", "pprof-cpu", "pprof-heap"] = Field(
+        default="py-spy",
+        description="Profiler backend.",
+    )
     duration_s: int = Field(ge=1, description="Capture duration in seconds.")
     total_samples: int = Field(ge=0, description="Total captured stack samples.")
     status: Literal["idle", "running", "completed", "error"] = Field(

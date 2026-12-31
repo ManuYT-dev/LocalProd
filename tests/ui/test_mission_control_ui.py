@@ -696,6 +696,16 @@ def test_load_abort_profiler_history_and_tutorials(ui_page: Page) -> None:
     expect(ui_page.locator("#flamegraph-panel")).to_contain_text("memray")
     expect(ui_page.locator("#flamegraph-panel")).to_contain_text("root (Python allocator)")
 
+    ui_page.locator("#select-profiler-tool").select_option("pprof-cpu")
+    ui_page.locator("#btn-capture-profile").click()
+    expect(ui_page.locator("#flamegraph-panel")).to_contain_text("pprof-cpu")
+    expect(ui_page.locator("#flamegraph-panel")).to_contain_text("root (Go pprof CPU)")
+
+    ui_page.locator("#select-profiler-tool").select_option("pprof-heap")
+    ui_page.locator("#btn-capture-profile").click()
+    expect(ui_page.locator("#flamegraph-panel")).to_contain_text("pprof-heap")
+    expect(ui_page.locator("#flamegraph-panel")).to_contain_text("root (Go pprof heap)")
+
     # 3. Run History: Switch Run A / Run B and verify diff table updates.
     ui_page.locator('[data-nav-tab="history"]').click()
     expect(ui_page.locator("#view-history")).to_be_visible()

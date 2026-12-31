@@ -115,6 +115,7 @@ DEMO_CATALOG: Final[tuple[tuple[DemoAppInfo, str], ...]] = (
                 "Tiny VPS 512MB",
                 "Zero-Downtime Reload",
                 "High RPS Baseline",
+                "pprof Ready",
             ],
         ),
         "go",

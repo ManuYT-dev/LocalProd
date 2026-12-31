@@ -697,7 +697,7 @@
         "description": "Multi-stage scratch/distroless binary demonstrating low-memory VPS cgroup limits.",
         "port": 8080,
         "domain": "go-demo.internal",
-        "features": ["Tiny VPS 512MB", "Zero-Downtime Reload", "High RPS Baseline"]
+        "features": ["Tiny VPS 512MB", "Zero-Downtime Reload", "High RPS Baseline", "pprof Ready"]
       },
       {
         "id": "demo-buggy",

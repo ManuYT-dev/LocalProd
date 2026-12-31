@@ -2,26 +2,61 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
 const (
-	staticRoot = "/srv/static"
-	mediaRoot  = "/srv/media"
+	staticRoot        = "/srv/static"
+	mediaRoot         = "/srv/media"
+	workRingCapacity  = 32
+	workBlockSizeByte = 16384
 )
 
-var safeFilenameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var (
+	safeFilenameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	workRingMu     sync.Mutex
+	workRing       [workRingCapacity][]byte
+	workRingCursor int
+)
+
+// computeDigestWork performs deterministic CPU hashing and bounded heap allocation
+// so opt-in Go pprof CPU and heap captures exhibit clear application frames.
+func computeDigestWork(iterations int) (string, int) {
+	if iterations < 1000 {
+		iterations = 1000
+	}
+	if iterations > 250000 {
+		iterations = 250000
+	}
+	buf := make([]byte, workBlockSizeByte)
+	var sum [sha256.Size]byte
+	for i := 0; i < iterations; i++ {
+		buf[i%len(buf)] = byte(i)
+		sum = sha256.Sum256(buf[:64])
+		copy(buf[:sha256.Size], sum[:])
+	}
+	workRingMu.Lock()
+	workRing[workRingCursor%workRingCapacity] = buf
+	workRingCursor++
+	workRingMu.Unlock()
+	return hex.EncodeToString(sum[:]), len(buf)
+}
 
 func forwardedProto(r *http.Request) string {
 	raw := r.Header.Get("X-Forwarded-Proto")
@@ -72,6 +107,22 @@ func main() {
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	mux.HandleFunc("/work", func(w http.ResponseWriter, r *http.Request) {
+		iterations := 40000
+		if rawIter := strings.TrimSpace(r.URL.Query().Get("iterations")); rawIter != "" {
+			if parsed, err := strconv.Atoi(rawIter); err == nil {
+				iterations = parsed
+			}
+		}
+		digest, allocBytes := computeDigestWork(iterations)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":         "ok",
+			"iterations":     iterations,
+			"digest":         digest,
+			"retained_bytes": allocBytes,
+		})
 	})
 
 	mux.HandleFunc("/headers", func(w http.ResponseWriter, r *http.Request) {
@@ -175,10 +226,40 @@ func main() {
 		}
 	}()
 
+	var pprofSrv *http.Server
+	if strings.TrimSpace(os.Getenv("LOCALPROD_ENABLE_PPROF")) == "1" {
+		pprofAddr := strings.TrimSpace(os.Getenv("LOCALPROD_PPROF_ADDR"))
+		if pprofAddr == "" {
+			pprofAddr = "0.0.0.0:6060"
+		}
+		pprofMux := http.NewServeMux()
+		pprofMux.HandleFunc("/debug/pprof/", pprof.Index)
+		pprofMux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+		pprofMux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+		pprofMux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+		pprofMux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+		pprofMux.Handle("/debug/pprof/heap", pprof.Handler("heap"))
+		pprofSrv = &http.Server{
+			Addr:    pprofAddr,
+			Handler: pprofMux,
+		}
+		go func() {
+			log.Printf("[demo-go] internal pprof listening on %s", pprofSrv.Addr)
+			if err := pprofSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("[demo-go] pprof server error: %v", err)
+			}
+		}()
+	}
+
 	<-ctx.Done()
 	log.Printf("[demo-go] received shutdown signal; draining connections...")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
 	defer cancel()
+	if pprofSrv != nil {
+		if err := pprofSrv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("[demo-go] pprof shutdown error: %v", err)
+		}
+	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("[demo-go] graceful shutdown error: %v", err)
 	}

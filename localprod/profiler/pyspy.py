@@ -316,11 +316,14 @@ def render_flamegraph_svg(
     gap = 4
     rows = 3
     height = (rows * (bar_h + gap)) + 28
-    root_label = (
-        f"root (Python allocator — {total_samples} units)"
-        if tool == "memray"
-        else f"root (Python CPU — {total_samples} samples)"
-    )
+    if tool == "memray":
+        root_label = f"root (Python allocator — {total_samples} units)"
+    elif tool == "pprof-cpu":
+        root_label = f"root (Go pprof CPU — {total_samples} samples)"
+    elif tool == "pprof-heap":
+        root_label = f"root (Go pprof heap — {total_samples} bytes)"
+    else:
+        root_label = f"root (Python CPU — {total_samples} samples)"
 
     parts: list[str] = [
         f'<svg xmlns="" viewBox="0 0 {safe_width} {height}" role="img" '

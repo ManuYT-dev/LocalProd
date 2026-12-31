@@ -1,4 +1,4 @@
-"""FastAPI routes for Python spark-style `py-spy` CPU and `memray` memory profiling."""
+"""FastAPI routes for Python (`py-spy`/`memray`) and Go (`pprof-cpu`/`pprof-heap`) profiling."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ router = APIRouter(prefix="/api/projects", tags=["profiler"])
 class ProfileRequest(LocalProdModel):
     """Request body for `POST /api/projects/{slug}/profile`."""
 
-    tool: Literal["py-spy", "memray"] = "py-spy"
+    tool: Literal["py-spy", "memray", "pprof-cpu", "pprof-heap"] = "py-spy"
     duration_s: int = Field(default=15, ge=1, le=120)
     include_idle: bool = False
 
