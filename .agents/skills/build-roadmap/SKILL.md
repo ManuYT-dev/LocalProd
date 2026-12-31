@@ -12,7 +12,7 @@ description: >-
 
 # Build Roadmap — Autonomous LocalProd Execution (`NN → END`)
 
-Execute LocalProd's **staged roadmap** (`docs/ROADMAP.md`) sequentially, verifying and auto-committing each checkpoint with zero user approval pauses from the next unfinished commit `NN` through the **final planned commit in `docs/ROADMAP.md`** (currently **`v1.1.0` Commit `39`**; `v1.0.0` Commits `01–30` and planning Commit `31` are already complete) and passing the full `pytest` suite (`unit + ui + docker`).
+Execute LocalProd's **staged roadmap** (`docs/ROADMAP.md`) sequentially, verifying and auto-committing each checkpoint with zero user approval pauses from the next unfinished commit `NN` through the **final planned commit in `docs/ROADMAP.md`** (`v1.0.0` Commits `01–30` and `v1.1.0` Commits `31–39` are complete) and passing the full `pytest` suite (`unit + ui + docker`).
 
 ## Precedence & Scope Guardrails
 1. **Rule Precedence:** Security & secret-isolation (`security-and-secrets.md`) > Verification & Git gates (`autonomous-git-and-verification.md`) > Spec & sequential commit order (`docs/SPEC.md`, `docs/ROADMAP.md`) > Style & optimization.

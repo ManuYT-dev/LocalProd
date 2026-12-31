@@ -1,6 +1,6 @@
 # LocalProd — Antigravity Workspace Instructions
 
-LocalProd is a lightweight, open-source **local production parity tester** for web frameworks (Wagtail, Django, Flask, FastAPI, Node, Go). **`v1.0.0` (Commits `01–30`) is finalized**; **Phase 2 (`v1.1.0`, Commits `32–39`)** is planned and ready to build via `.agents/skills/build-roadmap/SKILL.md`.
+LocalProd is a lightweight, open-source **local production parity tester** for web frameworks (Wagtail, Django, Flask, FastAPI, Node, Go). **`v1.0.0` (Commits `01–30`) and `v1.1.0` (Commits `31–39`) are finalized and shipped.**
 
 ## Canonical Docs & Skill
 - Spec: `@docs/SPEC.md`
@@ -39,9 +39,9 @@ LocalProd is a lightweight, open-source **local production parity tester** for w
 - **Offline Mission Control UI:** Zero-Node, zero external CDNs; `pytailwindcss` v4 compiled `webui/static/app.css`; vendored Alpine.js, Chart.js, `xterm.js` + `xterm-addon-fit`; CSP `default-src 'self'; script-src 'self' 'unsafe-eval'`; preserve `?mock=1` mode across all commits; `scrollWidth <= 1024` at `1024x768`.
 - **Docker & Ephemeral Tests:** Validate generated Compose via `docker compose config`; omit limits cleanly for `Unlimited`; emit service-root `mem_limit`+`memswap_limit` for Swap-Lock; pair `--memory` + `--memory-swap` on `docker update`; always emit `extra_hosts: ["host.docker.internal:host-gateway"]` on Caddy/Recorder; use block syntax `request_body { max_size ... }`; run `@pytest.mark.docker` on `-p localprod_test_<id>` (`18080`/`18443`) with `down -v --remove-orphans` and zero OS Root CA or `/etc/hosts` mutations.
 
-## Orchestrator Autonomous Commit Policy (`v1.1.0`: `32 → 39`)
-1. Resume from the next unfinished commit in `@docs/ROADMAP.md` (currently Commit **`32`** for `v1.1.0`) by inspecting `git -c safe.directory=* log --oneline`.
-2. Execute **strictly one roadmap commit per checkpoint** in exact sequential order through the final planned commit in `@docs/ROADMAP.md` (currently Commit **`39`**).
+## Orchestrator Autonomous Commit Policy (`v1.1.0` Complete: `01 → 39`)
+1. When future roadmap commits are added in `@docs/ROADMAP.md`, resume from the next unfinished commit by inspecting `git -c safe.directory=* log --oneline`.
+2. Execute **strictly one roadmap commit per checkpoint** in exact sequential order through the final planned commit in `@docs/ROADMAP.md`.
 3. Run all active verification gates (`ruff`, `unit`, `ui`, `docker compose config`, `docker` with `BypassSandbox: true`, and the commit's `*Verify:*` gate) plus a `git diff --cached` secret scan.
 4. Auto-stage and run `git -c safe.directory=* -c user.name="ManuYT-dev" -c user.email="66548313+ManuYT-dev@users.noreply.github.com" commit -m "<exact roadmap message>"` **with zero user approval pauses**, then proceed directly to the next commit. Never `git push` or `--no-verify`.
 5. **Two-Strike Escalation:** Halt immediately and escalate to `Orchestrator (Carbon)` if any checkpoint fails verification twice or Docker Desktop is offline.
@@ -50,5 +50,5 @@ LocalProd is a lightweight, open-source **local production parity tester** for w
 - Editable raw config file editors (`httpd.conf`/`php.ini` style; read-only `View Generated Caddyfile` modal only).
 - OS autostart or install-as-service daemons.
 - Kubernetes, Swarm, or multi-node cluster simulation.
-- Built-in in-app framework SQL profilers or APM agents (DB-side Postgres `pg_stat_statements` is allowed in `v1.1.0` `N5`; Python `py-spy`/`memray` shipped in `v1.0.0`, Go `pprof` & Node `--cpu-prof`/`--heap-prof` are scheduled in `v1.1.0` `T1`/`T2`; Rust/Java/Ruby profilers and Celery Beat remain explicit `TODO`s).
+- Built-in in-app framework SQL profilers or APM agents (DB-side Postgres `pg_stat_statements` shipped in `v1.1.0`; Python `py-spy`/`memray` shipped in `v1.0.0`, Go `pprof` & Node `--cpu-prof`/`--heap-prof` shipped in `v1.1.0`; Rust/Java/Ruby profilers and Celery Beat remain explicit `TODO`s).
 - Cloud sync, remote accounts, or external telemetry.

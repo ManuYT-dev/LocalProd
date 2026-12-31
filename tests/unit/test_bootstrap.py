@@ -47,7 +47,7 @@ def test_health_endpoint(client: TestClient) -> None:
     """GET /api/health returns ok status and package version."""
     response = client.get("/api/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "version": "1.0.0"}
+    assert response.json() == {"status": "ok", "version": "1.1.0"}
 
 
 @pytest.mark.unit

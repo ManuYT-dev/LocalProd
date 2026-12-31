@@ -74,22 +74,28 @@ Or launch `.venv\Scripts\python.exe -m localprod ui`, open **Settings & Env**, s
 4. Inspect live results:
    - Chart.js `p50` / `p95` / `p99` latency + optional RPS overlay and container CPU/RAM usage.
    - **Worker Starvation Detected** banner triggers when `p95 / p50 >= 5` or `502`/`504` > `1%` while container CPU `< 40%` of cap and RAM `< 80%` of cap (classic blocking I/O or insufficient workers).
-   - **Sample Failure Inspector** displays scrubbed `5xx` / timeout samples and `502`/`504` proxy log excerpts without leaking secrets.
+   - **Sample Failure Inspector** displays scrubbed `5xx` / timeout samples and `502`/`504` proxy log excerpts without leaking secrets, plus 1-click **Jump to Proxy Logs** / **Jump to App Logs** buttons that open `#drawer-logs` with severity (`All`/`ERROR`/`WARN`/`INFO`), safe text/regex filtering, and timestamp highlighting.
+   - **Continuous Soak RSS Leak Tracker** computes post-warmup OLS regression (`MB/min`, `R²`, and projected `ETA to OOM 137`) and surfaces the **`RSS LEAK`** badge / alert banner whenever memory climbs steadily over time.
 5. Click **Abort** anytime to cancel immediately (`active_vus` drops to `0`).
 
 ![Stage 2 Load Telemetry & Worker Starvation Alert](assets/annotated-load-starvation.png)
 
-## 6. Capture Python Spark-Style Profiles (`py-spy` / `memray`)
+## 6. Capture Polyglot Spark-Style Profiles (Python, Go, Node.js)
 
-1. Open **Profiler (Spark)** (Python targets only; Go `pprof`, Node `--cpu-prof`, Rust/Java/Ruby are planned `TODO`s).
-2. Choose **`py-spy`** (CPU sampler via opt-in `SYS_PTRACE` sidecar — never `--privileged`, works on non-root custom `Dockerfile`s) or **`memray`** (opt-in allocator override wrapping `START_CMD`), set duration (e.g., `15s`), and click **Capture Profile** while traffic is hitting your app.
+1. Open **Profiler (Spark)** (Rust, Java, and Ruby profilers remain planned `TODO`s).
+2. Choose a runtime-matched backend, set duration (e.g., `15s`), and click **Capture Profile** while traffic is hitting your app:
+   - **Python (`py-spy` / `memray`):** Opt-in `SYS_PTRACE` sidecar (never `--privileged`, works on non-root custom `Dockerfile`s) or opt-in `memray run` override wrapping `START_CMD`.
+   - **Go (`pprof-cpu` / `pprof-heap`):** Opt-in `docker-compose.pprof.yml` internal `:6060` capture parsed in pure Python (zero host `go` binary required).
+   - **Node.js (`node-cpu` / `node-heap`):** Opt-in `docker-compose.node-prof.yml` running V8 `--cpu-prof` / `--heap-prof` and flushing call trees on graceful `SIGTERM`.
 3. Click frames inside the **Spark-Style Interactive Flamegraph** to inspect module, `self %`, `total %`, and sample counts, and filter matching rows in the **Top-Function Hotspots** table.
 
 ![Spark Interactive Flamegraph & Top-Function Hotspots](assets/annotated-spark-flamegraph.png)
 
-## 7. Compare Runs & Export Reports
+## 7. Postgres `pg_stat_statements`, Run History & Support Bundles
 
-Open **Run History** to inspect saved smoke, load, and profile snapshots (stored in git-ignored `.localprod/history/`). Assign **Run A** (baseline) and **Run B** (e.g., after raising workers or adding caching) to view color-coded deltas, then export offline **HTML**, **Markdown**, or **JSON** reports.
+- **Postgres Slow-Query & N+1 Summary (`postgres` profile):** Open **Control Panel → SQL Stats** to inspect DB-side `pg_stat_statements` slow queries (`SLOW`) and repeated narrow lookups (`N+1 BURST`) with mandatory in-memory `FlowScrubber` literal redaction (zero framework SQL profiler or in-app APM agent).
+- **Run History & Diff:** Open **Run History** to inspect saved smoke, load, and profile snapshots (stored in git-ignored `.localprod/history/`). Assign **Run A** (baseline) and **Run B** (e.g., after raising workers or adding caching) to view color-coded deltas, then export offline **HTML**, **Markdown**, or **JSON** reports.
+- **Pre-Scrubbed Support Bundle (`.zip`):** Click **Support Bundle (.zip)** in **Run History** / **Control Panel** (or run `localprod support-bundle`) to export scrubbed configs, logs, Stage 1/2 diagnostics, and Spark flamegraphs with secrets, tokens, and host home paths replaced by `[REDACTED]` and `<USER_HOME>`.
 
 ## 8. Run Headless in CI (Zero `sudo`, Zero Host Mutation)
 
@@ -99,11 +105,14 @@ Commit `.localprod/project.yaml` and `.localprod/flows/*.json` to Git, provide s
 # Stage 1 smoke + security audit with JUnit XML report
 .venv\Scripts\python.exe -m localprod check --path .\my-app --ci --security --report junit --report-out smoke.xml
 
-# Stage 2 Traffic Mix threshold gate
-.venv\Scripts\python.exe -m localprod load --path .\my-app --ci --duration 30 --vus 10 --p95-max 500 --error-max 2.0
+# Stage 2 Traffic Mix threshold gate (+ optional continuous soak RSS leak gate)
+.venv\Scripts\python.exe -m localprod load --path .\my-app --ci --duration 30 --vus 10 --p95-max 500 --error-max 2.0 --max-rss-slope 5.0 --soak-warmup 5.0
 
 # Stage 2 Auto-Breakpoint gate
-.venv\Scripts\python.exe -m localprod breakpoint --path .\my-app --ci --duration 60 --vus 2 --step-users 5 --step-interval 5 --p95-max 500
+.venv\Scripts\python.exe -m localprod breakpoint --path .\my-app --ci --duration 60 --vus 2 --step-users 5 --step-interval 5 --p95-max 500 --max-rss-slope 5.0
+
+# Export pre-scrubbed debug .zip support bundle
+.venv\Scripts\python.exe -m localprod support-bundle --path .\my-app --out localprod-support-bundle.zip
 ```
 
 Exit codes: `0` pass · `1` audit or threshold failure · `2` config, missing secret, or Docker pre-check error.

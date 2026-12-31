@@ -78,13 +78,14 @@ The app exposes two on-demand routes backed by the top-level function `burn_cpu_
    ```
 2. In **Control Panel**, click **Force Kill (SIGKILL)** on `Your App`, confirm the inline prompt, and verify the container restarts cleanly back to healthy baseline serving.
 
-### Memory Spike → `OOM 137`
+### Memory Spike → `OOM 137` & Soak RSS Leak Slope
 1. With **Tiny VPS (`512 MB` + Swap-Lock)** active, trigger a `620 MB` RSS allocation (touches every 4 KiB page):
    ```powershell
    curl.exe -k --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/memory-spike?mb=620&hold_seconds=10"
    ```
 2. Watch **Control Panel**: Docker kills the process immediately without swapping, and Mission Control displays the rose **`OOM 137`** badge.
 3. Click **Start** on `Your App` to recover cleanly.
+4. To test continuous soak leak slope detection without instant OOM, hit `/bug/memory-spike?mb=6&retain=true` repeatedly during a Stage 2 load run (`Load & Breakpoint` displays **`MB/min`**, **`R²`**, and projected **`ETA to OOM 137`**; pass `reset=true` to release retained chunks).
 
 ## 6. Clean Up
 

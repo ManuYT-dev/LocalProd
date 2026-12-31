@@ -21,8 +21,8 @@ flowchart LR
 
     Orchestrator -->|"spawn worker (httpx HTTP/2)"| LoadWorker["Isolated Load Process"]
     LoadWorker -->|"HTTPS + root.crt"| Caddy
-    PySpy["py-spy Sidecar (pid: service:app, SYS_PTRACE)"] -.-> App
-    App -.-> Profiles["Optional Profiles: postgres, redis, worker, mailpit"]
+    PySpy["Spark Profilers (py-spy / pprof / V8)"] -.-> App
+    App -.-> Profiles["Optional Profiles: postgres (pg_stat_statements), redis, worker, mailpit"]
 ```
 
 ## Complete CLI & `--ci` Reference
@@ -37,9 +37,10 @@ Invoke via `localprod <command>` (after `pip install -e .`) or `.venv\Scripts\py
 | `up` | `--path` · `--slug` · `--http-port 80` · `--https-port 443` · `--build / --no-build` | Start a project's Docker Compose parity stack. |
 | `down` | `--path` · `--slug` · `--volumes / -v` | Stop and tear down a project's Docker Compose stack. |
 | `check` | `--path` · `--slug` · `--ci` · `--security` · `--http-port 80` · `--https-port 443` · `--report junit\|json\|markdown\|html` · `--report-out` | Run Stage 1 smoke test (plus expanded security audit with `--security`). |
-| `load` | `--path` · `--slug` · `--ci` · `--duration 10` · `--vus 5` · `--p95-max 500.0` · `--error-max 2.0` · `--https-port 443` · `--report` · `--report-out` | Run a Stage 2 Traffic Mix load test headless. |
-| `breakpoint` | `--path` · `--slug` · `--ci` · `--duration 20` · `--vus 2` · `--step-users 5` · `--step-interval 5` · `--p95-max 500.0` · `--error-max 2.0` · `--https-port 443` · `--report` · `--report-out` | Run a Stage 2 *"Find My Limit"* step-up stress test headless. |
-| `profile` | `--path` · `--slug` · `--tool py-spy\|memray` · `--duration 15` *(1–120)* | Capture a Python CPU (`py-spy`) or memory (`memray`) profile from the CLI. |
+| `load` | `--path` · `--slug` · `--ci` · `--duration 10` · `--vus 5` · `--p95-max 500.0` · `--error-max 2.0` · `--max-rss-slope` · `--soak-warmup 5.0` · `--https-port 443` · `--report` · `--report-out` | Run a Stage 2 Traffic Mix load test headless (with optional RSS leak slope gate in MB/min). |
+| `breakpoint` | `--path` · `--slug` · `--ci` · `--duration 20` · `--vus 2` · `--step-users 5` · `--step-interval 5` · `--p95-max 500.0` · `--error-max 2.0` · `--max-rss-slope` · `--soak-warmup 5.0` · `--https-port 443` · `--report` · `--report-out` | Run a Stage 2 *"Find My Limit"* step-up stress test headless (with optional RSS leak slope gate in MB/min). |
+| `profile` | `--path` · `--slug` · `--tool py-spy\|memray\|pprof-cpu\|pprof-heap\|node-cpu\|node-heap` · `--duration 15` *(1–120)* | Capture a Python (`py-spy`/`memray`), Go (`pprof`), or Node.js V8 (`--cpu-prof`/`--heap-prof`) profile. |
+| `support-bundle` | `--path` · `--slug` · `--out localprod-support-bundle.zip` | Export a pre-scrubbed debug `.zip` support bundle without secrets, tokens, or host paths (`<USER_HOME>`). |
 | `uninstall` | `--yes` *(required)* | Tear down `localprod_*` stacks, remove `localprod_caddy_pki`, clean `~/.localprod`, and print manual OS CA/hosts cleanup commands (never executes `sudo`). |
 
 ### Exit Codes
@@ -53,14 +54,14 @@ Invoke via `localprod <command>` (after `pip install -e .`) or `.venv\Scripts\py
   - Non-secret configuration lives in portable `<target_repo>/.localprod/project.yaml` (safe to commit to Git) alongside scrubbed `.localprod/flows/*.json`.
   - Secret values live exclusively in git-ignored `.localprod/.env.secrets` (`0600` on POSIX, owner-only ACL on Windows) locally, or resolve from process env vars in `--ci` mode.
   - Bulk `GET /api/projects` responses and `registry.json` never include cleartext secret values.
-- **Pre-Disk Redaction:** Flow Recorder, `.har` imports, and Load Test failure samples scrub `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, CSRF tokens (`{{csrf_token}}`), password/secret fields, and **exact, URL-encoded, and Base64-encoded** matches of `.env.secrets` **in memory before writing any file to disk**.
+- **Pre-Disk Redaction:** Flow Recorder, `.har` imports, Load Test failure samples, DB-side Postgres `pg_stat_statements` SQL fingerprints, and `.zip` support bundles scrub `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, CSRF tokens (`{{csrf_token}}`), password/secret fields, and **exact, URL-encoded, and Base64-encoded** matches of `.env.secrets` **in memory before writing any file to disk**. Support bundles also replace host user-home paths with `<USER_HOME>` and never bundle `.env.secrets`, auth tokens, `recordings/files/`, or DB dumps.
 - **Web UI Self-Security:**
   - Loopback-only bind (`127.0.0.1:8787`) and strict `Host` allowlist middleware on all HTTP and WebSocket routes (blocks DNS rebinding).
   - Per-launch `X-LocalProd-Token` (`0600` file) + constant-time CSRF check on every `POST`, `PUT`, and `DELETE` route.
   - WebSocket `Shell` and live logs require `Origin` validation plus a single-use, 30-second TTL ticket from `POST /api/auth/ws-ticket`.
   - Strict offline Content Security Policy: `default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:`.
 - **Untrusted Repo Hardening:** `Path.resolve()` rejects roots, user home, and OS system folders; portable `project.yaml` forbids arbitrary host bind mounts; `apt` names (`^[a-z0-9][a-z0-9+.-]*$`) and domains (`^[a-z0-9-]+(\.[a-z0-9-]+)*\.(internal|test)$`) are regex-validated; Compose uses `yaml.safe_dump`; `PRE_START_CMD`/`START_CMD` require explicit first-open workspace trust.
-- **Intentionally Excluded Scope:** Editable raw config file editors (read-only `View Generated Caddyfile` modal only), OS autostart/service daemons, Kubernetes/Swarm/multi-node clustering, built-in framework SQL/APM agents, and cloud sync/accounts/telemetry.
+- **Intentionally Excluded Scope:** Editable raw config file editors (read-only `View Generated Caddyfile` modal only), OS autostart/service daemons, Kubernetes/Swarm/multi-node clustering, built-in framework SQL/APM agents (DB-side Postgres `pg_stat_statements` is supported), and cloud sync/accounts/telemetry.
 
 ## Where Files Live
 

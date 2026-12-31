@@ -88,7 +88,7 @@ A lightweight, open-source **local production parity tester** for web frameworks
 - **Spark-Style Profiler (Python Default, Custom-Dockerfile Safe):**
   - **`py-spy` (default CPU sampler):** Opt-in profiler sidecar running as `user: "0:0"` with `pid: "service:app"` and `cap_add: [SYS_PTRACE]` (never `--privileged`, omitted from default prod config) using a static musl `py-spy` binary—works on untouched glibc, Alpine, and non-root custom `Dockerfile`s (`--subprocesses`, SVG flamegraph / Speedscope JSON / `top` / `dump`).
   - **`memray` (optional memory/leak profiler):** Opt-in Compose override wrapping `START_CMD` with `memray run -o ...` (installing into an ephemeral mount/venv if absent) rather than fragile `gdb`-based `memray attach`.
-  - Other runtimes: Go `pprof` (`T1`) and Node.js `--cpu-prof`/`--heap-prof` (`T2`) are scheduled in **Section 13 (`v1.1.0`)**; Rust/Java/Ruby remain **TODO**.
+  - Other runtimes: Go `pprof` (`T1`) and Node.js `--cpu-prof`/`--heap-prof` (`T2`) shipped in **`v1.1.0`** (**Section 13**); Rust/Java/Ruby remain **TODO**.
 - **Run History:** Project-scoped git-ignored `history/` storing JSON snapshots + profiler artifacts, `Run A` vs. `Run B` diff table, HTML/Markdown/JSON export.
 
 ## 11. Portable Config, Headless CLI / CI Mode (`localprod`) & Teardown
@@ -114,9 +114,9 @@ localprod/
 └── tests/                      # unit/, ui/, fixtures/ (minimal test container), integration/
 ```
 
-## 13. Phase 2 (`v1.1.0`) Planned Scope
+## 13. Phase 2 (`v1.1.0`) Shipped Scope
 
-`v1.0.0` shipped in Commits `01–30`. Phase 2 (`v1.1.0`, Commits `31–39`) adds polyglot Spark profiling, DB-side query visibility, continuous soak leak tracking, log triage UX, support bundles, and two minor real-browser polish fixes — while strictly preserving the **Intentionally Excluded** boundary (no raw config editors, no OS autostart daemons, no Kubernetes/multi-node clustering, no in-app framework SQL profilers/APM agents, and no cloud sync/accounts/telemetry).
+`v1.0.0` shipped in Commits `01–30`. Phase 2 (`v1.1.0`, Commits `31–39`) shipped polyglot Spark profiling, DB-side query visibility, continuous soak leak tracking, log triage UX, support bundles, and two minor real-browser polish fixes — while strictly preserving the **Intentionally Excluded** boundary (no raw config editors, no OS autostart daemons, no Kubernetes/multi-node clustering, no in-app framework SQL profilers/APM agents, and no cloud sync/accounts/telemetry).
 
 - **UI Polish (Real-Browser Audit Fixes — Commit `32`):**
   - Clear `#shutdown-drain-card` placeholder `SIGTERM`/`SIGKILL` numbers in live mode until a real drain probe executes (keep `?mock=1` deterministic preview fixture intact).
