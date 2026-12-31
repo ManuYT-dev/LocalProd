@@ -423,6 +423,55 @@ class ProjectConfig(LocalProdModel):
         return values
 
 
+class PgQueryStatItem(LocalProdModel):
+    """Aggregated, redacted Postgres `pg_stat_statements` query fingerprint summary."""
+
+    query_fingerprint: str = Field(
+        min_length=1,
+        description="Normalized and secret-redacted SQL query fingerprint.",
+    )
+    calls: int = Field(ge=0, description="Total execution count across grouped statements.")
+    total_ms: float = Field(ge=0.0, description="Cumulative execution time in milliseconds.")
+    mean_ms: float = Field(ge=0.0, description="Weighted mean execution time in milliseconds.")
+    max_ms: float = Field(ge=0.0, description="Peak single-execution time in milliseconds.")
+    rows: int = Field(ge=0, description="Total rows returned or affected.")
+    is_slow: bool = Field(
+        default=False,
+        description="True when mean_ms or max_ms exceeds configured slow-query thresholds.",
+    )
+    probable_n_plus_one: bool = Field(
+        default=False,
+        description="True when repeated narrow SELECT lookups indicate an N+1 query burst.",
+    )
+
+
+class PgStatSummary(LocalProdModel):
+    """DB-side Postgres `pg_stat_statements` slow-query and probable N+1 summary."""
+
+    extension_enabled: bool = Field(
+        default=True,
+        description="Whether `pg_stat_statements` extension is active in the target database.",
+    )
+    slow_query_count: int = Field(
+        default=0,
+        ge=0,
+        description="Count of summarized fingerprints flagged as slow queries.",
+    )
+    n_plus_one_count: int = Field(
+        default=0,
+        ge=0,
+        description="Count of summarized fingerprints flagged as probable N+1 bursts.",
+    )
+    queries: list[PgQueryStatItem] = Field(
+        default_factory=list,
+        description="Ranked, redacted SQL query stat rows.",
+    )
+    collected_at: str = Field(
+        default="",
+        description="ISO-8601 UTC timestamp when stats were collected.",
+    )
+
+
 class MockWorkspaceFixture(LocalProdModel):
     """Top-level offline workspace snapshot shared between `?mock=1` UI and backend contracts."""
 
@@ -444,4 +493,8 @@ class MockWorkspaceFixture(LocalProdModel):
     )
     logs: dict[str, dict[str, list[str]]] = Field(
         description="Per-project, per-service recent log lines.",
+    )
+    pg_stats: PgStatSummary | None = Field(
+        default=None,
+        description="Optional DB-side Postgres pg_stat_statements slow-query and N+1 summary.",
     )

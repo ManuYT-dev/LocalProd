@@ -261,6 +261,7 @@
         demo_apps: demosList,
         caddyfile_preview: caddyPreviewMap,
         logs: {},
+        pg_stats: null,
       };
     }
 
@@ -1133,6 +1134,64 @@
             service: dbSvc ? deepClone(dbSvc) : null,
             services: deepClone(list),
             logs: deepClone(state.logs[slug][logKey]),
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Collect redacted Postgres pg_stat_statements slow-query and N+1 summary.
+     * @param {string} slug
+     * @returns {Promise<{slug: string, pg_stats: object}>}
+     */
+    async getPgStats(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/db/pg-stats",
+        { method: "GET", headers: this._buildHeaders(false) },
+        (state) => {
+          const current = state.pg_stats || {
+            extension_enabled: true,
+            slow_query_count: 0,
+            n_plus_one_count: 0,
+            queries: [],
+            collected_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+          };
+          return {
+            slug: slug,
+            pg_stats: deepClone(current),
+          };
+        },
+        { fallbackOn404: false }
+      );
+    }
+
+    /**
+     * Reset Postgres pg_stat_statements counters for a project.
+     * @param {string} slug
+     * @returns {Promise<{slug: string, reset: boolean, pg_stats: object}>}
+     */
+    async resetPgStats(slug) {
+      return this._request(
+        "/api/projects/" + encodeURIComponent(slug) + "/db/pg-stats/reset",
+        {
+          method: "POST",
+          headers: this._buildHeaders(true, true),
+          body: JSON.stringify({}),
+        },
+        (state) => {
+          const empty = {
+            extension_enabled: true,
+            slow_query_count: 0,
+            n_plus_one_count: 0,
+            queries: [],
+            collected_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+          };
+          state.pg_stats = empty;
+          return {
+            slug: slug,
+            reset: true,
+            pg_stats: deepClone(empty),
           };
         },
         { fallbackOn404: false }

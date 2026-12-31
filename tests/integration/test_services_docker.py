@@ -19,6 +19,7 @@ from localprod.config.caddy import render_caddyfile
 from localprod.config.store import ProjectStore
 from localprod.docker.client import DockerManager
 from localprod.docker.db_ops import DbAndMediaOps
+from localprod.docker.pg_stats import collect_pg_stat_summary, reset_pg_stat_statements
 from localprod.docker.toxiproxy import ToxiproxyClient, resolve_toxiproxy_admin_url
 from localprod.models import ProjectConfig, ResourceLimits
 
@@ -426,6 +427,183 @@ def test_postgres_snapshot_restore_reset_and_toxiproxy_3g_roundtrip(tmp_path: Pa
             _run_docker(["volume", "rm", "-f", pki_volume], timeout_s=10.0)
 
     # Verify zero leftover containers, networks, or volumes.
+    rem_containers = _run_docker(
+        ["ps", "-a", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_containers.stdout.strip() == ""
+
+    rem_networks = _run_docker(
+        ["network", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_networks.stdout.strip() == ""
+
+    rem_volumes = _run_docker(
+        ["volume", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_volumes.stdout.strip() == ""
+
+    rem_pki = _run_docker(["volume", "ls", "--filter", f"name=^{pki_volume}$", "-q"])
+    assert rem_pki.stdout.strip() == ""
+
+
+def test_postgres_pg_stat_statements_slow_n_plus_one_redaction_and_reset(
+    tmp_path: Path,
+) -> None:
+    """Verify live Postgres pg_stat_statements flags N+1 + slow queries, redacts secrets, resets."""
+    short_id = secrets.token_hex(4)
+    slug = f"pgstat-{short_id}"
+    db_name = slug.replace("-", "_")
+    db_user = "localprod"
+    compose_project = f"localprod_test_{short_id}"
+    pki_volume = f"localprod_test_pki_{short_id}"
+    http_port = _pick_ephemeral_port(18080)
+    https_port = _pick_ephemeral_port(18443)
+    if https_port == http_port:
+        https_port = _pick_ephemeral_port(0)
+
+    home_dir = tmp_path / "localprod_home"
+    runtime_dir = tmp_path / "runtime"
+    app_dir = tmp_path / "minimal_app"
+    shutil.copytree(
+        MINIMAL_APP_DIR,
+        app_dir,
+        ignore=shutil.ignore_patterns(".localprod", "__pycache__", "*.pyc"),
+    )
+
+    store = ProjectStore(localprod_home=home_dir)
+    project = ProjectConfig(
+        slug=slug,
+        name="PG Stats Parity Target",
+        domain="pgstats.internal",
+        mode="managed",
+        path=str(app_dir),
+        framework="python",
+        packager="requirements",
+        app_port=8000,
+        custom_dockerfile=True,
+        use_custom_dockerfile=True,
+        start_cmd="",
+        resources=ResourceLimits(
+            preset="tiny",
+            cpus=0.5,
+            memory_mb=512,
+            swap_lock=True,
+            pids_limit=256,
+        ),
+        profiles=["postgres"],
+    )
+    store.save_project(project)
+    store.trust_workspace(app_dir)
+    trusted_project = store.get_project(slug)
+
+    manager = DockerManager(
+        localprod_home=home_dir,
+        project_store=store,
+        probe_cgroup_throttling=False,
+    )
+
+    synthetic_secret = f"synth_pg_secret_{short_id}"
+
+    try:
+        manager.up(
+            trusted_project,
+            project_dir=app_dir,
+            runtime_dir=runtime_dir,
+            http_port=http_port,
+            https_port=https_port,
+            compose_project=compose_project,
+            build=True,
+            pki_volume=pki_volume,
+            bind_host="127.0.0.1",
+        )
+
+        pg_cid = manager._find_container_id(compose_project, "postgres", include_stopped=False)
+        _wait_for_postgres_ready(pg_cid, db_name, db_user)
+
+        # Ensure extension is active and start from clean counters.
+        initial = collect_pg_stat_summary(
+            compose_project,
+            db_name=db_name,
+            db_user=db_user,
+            secret_values=[synthetic_secret],
+        )
+        assert initial.extension_enabled is True
+        reset_pg_stat_statements(compose_project, db_name=db_name, db_user=db_user)
+
+        # Seed rows, run 25 repeated single-row SELECT lookups (N+1), 1 slow pg_sleep,
+        # and a query embedding a synthetic secret literal.
+        sql_script = "\n".join(
+            [
+                "CREATE TABLE items (id INT PRIMARY KEY, label TEXT NOT NULL);",
+                (
+                    "INSERT INTO items (id, label) "
+                    "SELECT g, 'item-' || g FROM generate_series(1, 25) AS g;"
+                ),
+                *[f"SELECT id, label FROM items WHERE id = {idx};" for idx in range(1, 26)],
+                "SELECT pg_sleep(0.06);",
+                f"SET application_name = '{synthetic_secret}';",
+            ]
+        )
+        exec_res = _run_docker(
+            [
+                "exec",
+                pg_cid,
+                "psql",
+                "-U",
+                db_user,
+                "-d",
+                db_name,
+                "-X",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-c",
+                sql_script,
+            ],
+            timeout_s=30.0,
+        )
+        assert exec_res.returncode == 0, f"Workload SQL failed: {exec_res.stderr}"
+
+        summary = collect_pg_stat_summary(
+            compose_project,
+            db_name=db_name,
+            db_user=db_user,
+            secret_values=[synthetic_secret],
+            slow_query_ms=50.0,
+            n_plus_one_calls=20,
+        )
+        assert summary.extension_enabled is True
+        assert summary.n_plus_one_count >= 1
+        assert summary.slow_query_count >= 1
+        assert any(q.probable_n_plus_one and q.calls >= 25 for q in summary.queries)
+        assert any(q.is_slow and "pg_sleep" in q.query_fingerprint.lower() for q in summary.queries)
+
+        serialized = summary.model_dump_json()
+        assert synthetic_secret not in serialized
+        assert "[REDACTED]" in serialized
+
+        # Reset counters and verify summary clears cleanly.
+        reset_pg_stat_statements(compose_project, db_name=db_name, db_user=db_user)
+        after_reset = collect_pg_stat_summary(
+            compose_project,
+            db_name=db_name,
+            db_user=db_user,
+            secret_values=[synthetic_secret],
+        )
+        assert after_reset.extension_enabled is True
+        assert after_reset.slow_query_count == 0
+        assert after_reset.n_plus_one_count == 0
+        assert after_reset.queries == []
+    finally:
+        try:
+            manager.down(
+                compose_project,
+                runtime_dir=runtime_dir,
+                remove_volumes=True,
+                remove_orphans=True,
+            )
+        finally:
+            _run_docker(["volume", "rm", "-f", pki_volume], timeout_s=10.0)
+
     rem_containers = _run_docker(
         ["ps", "-a", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
     )

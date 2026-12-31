@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -21,6 +23,11 @@ from localprod.docker.db_ops import (
     validate_pg_ident,
     validate_snapshot_name,
 )
+from localprod.docker.pg_stats import (
+    normalize_sql_fingerprint,
+    scrub_sql_literals,
+    summarize_pg_stat_rows,
+)
 from localprod.docker.toxiproxy import (
     THROTTLING_PROFILES,
     ToxiproxyClient,
@@ -29,6 +36,7 @@ from localprod.docker.toxiproxy import (
     validate_proxy_name,
 )
 from localprod.models import ProjectConfig
+from localprod.recorder.scrubber import FlowScrubber
 
 pytestmark = pytest.mark.unit
 
@@ -687,3 +695,279 @@ class TestServicesApiRoutes:
         assert toff_body["throttling_mode"] == "off"
         assert "reverse_proxy app:8000 {" in toff_body["caddyfile"]
         assert fake_toxi.proxies["localprod_app"]["toxics"] == []
+
+
+class TestPgStatStatements:
+    """Unit tests for Postgres `pg_stat_statements` N+1 grouping, redaction, and API routes."""
+
+    def test_summarize_pg_stat_rows_groups_n_plus_one_flags_slow_and_filters_internal(
+        self,
+    ) -> None:
+        raw_rows = [
+            # Repeated unparameterized single-key lookups should group under one fingerprint.
+            {
+                "query": "SELECT id, title FROM pages WHERE id = 1",
+                "calls": 12,
+                "total_exec_time": 12.0,
+                "mean_exec_time": 1.0,
+                "max_exec_time": 2.4,
+                "rows": 12,
+            },
+            {
+                "query": "SELECT   id, title\nFROM pages WHERE id = 2;",
+                "calls": 8,
+                "total_exec_time": 10.0,
+                "mean_exec_time": 1.25,
+                "max_exec_time": 3.1,
+                "rows": 8,
+            },
+            {
+                "query": "SELECT id, title FROM pages WHERE id = $1",
+                "calls": 5,
+                "total_exec_time": 5.5,
+                "mean_exec_time": 1.1,
+                "max_exec_time": 1.9,
+                "rows": 5,
+            },
+            # Slow query (mean >= 50ms).
+            {
+                "query": "SELECT * FROM reports WHERE slug = 'q4''report' ORDER BY created_at DESC",
+                "calls": 3,
+                "total_exec_time": 240.0,
+                "mean_exec_time": 80.0,
+                "max_exec_time": 115.0,
+                "rows": 90,
+            },
+            # High-call UPDATE is not flagged as N+1 (must be SELECT).
+            {
+                "query": "UPDATE counters SET hits = hits + 1 WHERE id = $1",
+                "calls": 40,
+                "total_exec_time": 20.0,
+                "mean_exec_time": 0.5,
+                "max_exec_time": 1.2,
+                "rows": 40,
+            },
+            # Internal queries MUST be filtered out.
+            {
+                "query": "SELECT * FROM pg_stat_statements LIMIT 50",
+                "calls": 100,
+                "total_exec_time": 500.0,
+                "mean_exec_time": 5.0,
+                "max_exec_time": 10.0,
+                "rows": 50,
+            },
+            {
+                "query": "CREATE EXTENSION IF NOT EXISTS pg_stat_statements",
+                "calls": 5,
+                "total_exec_time": 15.0,
+                "mean_exec_time": 3.0,
+                "max_exec_time": 4.0,
+                "rows": 0,
+            },
+            {
+                "query": "SELECT pg_terminate_backend(pid) FROM pg_stat_activity",
+                "calls": 2,
+                "total_exec_time": 2.0,
+                "mean_exec_time": 1.0,
+                "max_exec_time": 1.0,
+                "rows": 0,
+            },
+            {
+                "query": "SELECT oid FROM pg_database WHERE datname = 'demo'",
+                "calls": 10,
+                "total_exec_time": 4.0,
+                "mean_exec_time": 0.4,
+                "max_exec_time": 0.8,
+                "rows": 10,
+            },
+            {
+                "query": "SELECT relname FROM pg_catalog.pg_class",
+                "calls": 15,
+                "total_exec_time": 6.0,
+                "mean_exec_time": 0.4,
+                "max_exec_time": 0.9,
+                "rows": 15,
+            },
+        ]
+
+        summary = summarize_pg_stat_rows(raw_rows, slow_query_ms=50.0, n_plus_one_calls=20)
+        assert summary.extension_enabled is True
+        assert summary.n_plus_one_count == 1
+        assert summary.slow_query_count == 1
+        assert len(summary.queries) == 3
+
+        n1_row = next(q for q in summary.queries if q.probable_n_plus_one)
+        assert n1_row.query_fingerprint == "SELECT id, title FROM pages WHERE id = ?"
+        assert n1_row.calls == 25
+        assert n1_row.rows == 25
+        assert n1_row.total_ms == pytest.approx(27.5)
+        assert n1_row.mean_ms == pytest.approx(1.1)
+        assert n1_row.max_ms == pytest.approx(3.1)
+        assert n1_row.is_slow is False
+
+        slow_row = next(q for q in summary.queries if q.is_slow)
+        assert slow_row.query_fingerprint == (
+            "SELECT * FROM reports WHERE slug = ? ORDER BY created_at DESC"
+        )
+        assert slow_row.probable_n_plus_one is False
+
+        # Ensure internal queries were excluded completely.
+        all_fps = " ".join(q.query_fingerprint.lower() for q in summary.queries)
+        for marker in (
+            "pg_stat_statements",
+            "pg_catalog",
+            "pg_database",
+            "pg_terminate_backend",
+            "create extension",
+        ):
+            assert marker not in all_fps
+
+    def test_scrub_sql_literals_redacts_env_secrets_raw_url_base64_and_sql_passwords(
+        self,
+    ) -> None:
+        raw_secret = "Super/Secret+Token=42!"
+        url_secret = quote(raw_secret, safe="")
+        b64_secret = base64.b64encode(raw_secret.encode("utf-8")).decode("ascii")
+        scrubber = FlowScrubber(secret_values=[raw_secret], secret_keys=["STRIPE_SECRET"])
+
+        sql_samples = [
+            "ALTER USER app WITH ENCRYPTED PASSWORD 'plain-role-pass''99'",
+            f"SELECT * FROM hooks WHERE raw = '{raw_secret}'",
+            f"SELECT * FROM hooks WHERE encoded = '{url_secret}'",
+            f"SELECT * FROM hooks WHERE b64 = '{b64_secret}'",
+            "SELECT /* Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig */ id FROM sessions WHERE id = 1",
+            "UPDATE users SET api_key = 'sk_live_987654', passwd = 'mypassword' WHERE id = 7",
+            "SELECT /* access_token=tok_unquoted_9988 */ 1",
+        ]
+
+        for sample in sql_samples:
+            scrubbed = scrub_sql_literals(sample, scrubber=scrubber)
+            fp = normalize_sql_fingerprint(scrubbed)
+            assert "[REDACTED]" in scrubbed
+            assert "[REDACTED]" in fp
+            for forbidden in (
+                raw_secret,
+                url_secret,
+                b64_secret,
+                "plain-role-pass",
+                "eyJhbGciOiJIUzI1NiJ9",
+                "sk_live_987654",
+                "mypassword",
+                "tok_unquoted_9988",
+            ):
+                assert forbidden not in scrubbed
+                assert forbidden not in fp
+
+    def test_pg_stats_api_routes_auth_collect_and_reset(self, tmp_path: Path) -> None:
+        home = tmp_path / "localprod_home"
+        repo = tmp_path / "demo_repo"
+        repo.mkdir(parents=True)
+
+        store = ProjectStore(localprod_home=home)
+        store.save_project(
+            ProjectConfig(
+                slug="pg-demo",
+                name="PG Demo",
+                domain="pgdemo.internal",
+                mode="managed",
+                path=str(repo),
+                app_port=8000,
+                profiles=["postgres"],
+            ),
+            secret_updates={"DB_API_SECRET": "top-secret-db-val-7711"},
+        )
+        store.trust_workspace(repo)
+
+        pg_running = True
+        docker_cmds: list[list[str]] = []
+        raw_pg_rows = [
+            {
+                "query": "SELECT id FROM items WHERE id = $1",
+                "calls": 24,
+                "total_exec_time": 18.0,
+                "mean_exec_time": 0.75,
+                "max_exec_time": 2.1,
+                "rows": 24,
+            },
+            {
+                "query": "SET application_name = 'top-secret-db-val-7711'",
+                "calls": 1,
+                "total_exec_time": 75.0,
+                "mean_exec_time": 75.0,
+                "max_exec_time": 75.0,
+                "rows": 0,
+            },
+        ]
+
+        def fake_docker(cmd: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:
+            _ = timeout_s
+            docker_cmds.append(cmd)
+            if cmd[:2] == ["docker", "ps"]:
+                out = "pg_cid_55\n" if pg_running else ""
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+            if "psql" in cmd:
+                sql_arg = cmd[-1]
+                if "pg_stat_statements_reset" in sql_arg:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if "CREATE EXTENSION" in sql_arg:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if "json_agg" in sql_arg:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=json.dumps(raw_pg_rows) + "\n", stderr=""
+                    )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        manager = DockerManager(
+            localprod_home=home,
+            project_store=store,
+            command_runner=fake_docker,
+            probe_cgroup_throttling=False,
+        )
+        app = create_app(
+            port=8787,
+            localprod_home=home,
+            project_store=store,
+            docker_manager=manager,
+        )
+        client = TestClient(app, base_url="http://127.0.0.1:8787")
+        auth = app.state.session_auth
+        client.cookies.set(CSRF_COOKIE_NAME, auth.csrf_token)
+        headers = {
+            TOKEN_HEADER_NAME: auth.token,
+            CSRF_HEADER_NAME: auth.csrf_token,
+        }
+
+        # GET /db/pg-stats returns redacted summary with N+1 + slow counts.
+        res = client.get("/api/projects/pg-demo/db/pg-stats")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["slug"] == "pg-demo"
+        pg_stats = body["pg_stats"]
+        assert pg_stats["extension_enabled"] is True
+        assert pg_stats["n_plus_one_count"] == 1
+        assert pg_stats["slow_query_count"] == 1
+        serialized = json.dumps(body)
+        assert "top-secret-db-val-7711" not in serialized
+        assert "[REDACTED]" in serialized
+
+        # POST /db/pg-stats/reset rejects unauthenticated requests with 403.
+        assert client.post("/api/projects/pg-demo/db/pg-stats/reset", json={}).status_code == 403
+
+        # Authenticated POST /db/pg-stats/reset succeeds and returns empty summary.
+        reset_res = client.post(
+            "/api/projects/pg-demo/db/pg-stats/reset",
+            json={},
+            headers=headers,
+        )
+        assert reset_res.status_code == 200
+        reset_body = reset_res.json()
+        assert reset_body["reset"] is True
+        assert reset_body["pg_stats"]["slow_query_count"] == 0
+        assert reset_body["pg_stats"]["n_plus_one_count"] == 0
+        assert reset_body["pg_stats"]["queries"] == []
+        assert any("pg_stat_statements_reset" in cmd[-1] for cmd in docker_cmds if "psql" in cmd)
+
+        # Missing/stopped postgres container maps cleanly to HTTP 502.
+        pg_running = False
+        err_res = client.get("/api/projects/pg-demo/db/pg-stats")
+        assert err_res.status_code == 502

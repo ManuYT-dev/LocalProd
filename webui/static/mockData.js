@@ -755,6 +755,44 @@
         "app": ["Service stopped."],
         "db": ["Service stopped."]
       }
+    },
+    "pg_stats": {
+      "extension_enabled": true,
+      "slow_query_count": 1,
+      "n_plus_one_count": 1,
+      "collected_at": "2026-12-25T20:32:30Z",
+      "queries": [
+        {
+          "query_fingerprint": "SELECT id, title, slug FROM wagtailcore_page WHERE id = ?",
+          "calls": 48,
+          "total_ms": 62.4,
+          "mean_ms": 1.3,
+          "max_ms": 4.2,
+          "rows": 48,
+          "is_slow": false,
+          "probable_n_plus_one": true
+        },
+        {
+          "query_fingerprint": "SELECT id, title, body FROM blog_post WHERE api_key = '[REDACTED]' ORDER BY published_at DESC",
+          "calls": 4,
+          "total_ms": 348.8,
+          "mean_ms": 87.2,
+          "max_ms": 142.6,
+          "rows": 120,
+          "is_slow": true,
+          "probable_n_plus_one": false
+        },
+        {
+          "query_fingerprint": "SELECT count(*) FROM django_session WHERE expire_date > now()",
+          "calls": 6,
+          "total_ms": 18.6,
+          "mean_ms": 3.1,
+          "max_ms": 5.4,
+          "rows": 6,
+          "is_slow": false,
+          "probable_n_plus_one": false
+        }
+      ]
     }
   } /* MOCK_JSON_END */;
 })();

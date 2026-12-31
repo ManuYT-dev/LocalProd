@@ -997,6 +997,15 @@
                           </button>
                           <button
                             type="button"
+                            id="btn-db-pg-stats"
+                            class="h-7 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2 text-[11px] font-medium text-amber-800 hover:bg-[#F59E0B]/20 dark:text-[#F59E0B]"
+                            title="Inspect DB-side Postgres pg_stat_statements slow queries and N+1 bursts"
+                            x-on:click="refreshPgStats(true)"
+                          >
+                            SQL Stats
+                          </button>
+                          <button
+                            type="button"
                             id="btn-db-reset"
                             class="h-7 rounded-md border border-[#F43F5E]/50 bg-[#F43F5E]/10 px-2 text-[11px] font-semibold text-rose-700 hover:bg-[#F43F5E]/20 dark:text-[#F43F5E]"
                             title="Wipe database schema (requires inline confirmation)"
@@ -1051,6 +1060,133 @@
                     </div>
                   </article>
                 </template>
+              </div>
+            </div>
+
+            <!-- DB-Side Postgres pg_stat_statements Slow-Query & N+1 Summary Card -->
+            <div id="pg-stats-card" class="lp-card overflow-hidden rounded-xl">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-[#1E293B]">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-sm font-semibold">Postgres SQL Insights</h2>
+                  <span class="rounded border border-slate-300/80 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300">
+                    pg_stat_statements · DB-side
+                  </span>
+                  <span
+                    id="pg-stats-slow-pill"
+                    class="rounded-full border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-800 tabular-nums dark:text-[#F59E0B]"
+                  >
+                    <span x-text="pgStats ? pgStats.slow_query_count : 0"></span>
+                    <span> SLOW</span>
+                  </span>
+                  <span
+                    id="pg-stats-n1-pill"
+                    class="rounded-full border border-[#F43F5E]/50 bg-[#F43F5E]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700 tabular-nums dark:text-[#F43F5E]"
+                  >
+                    <span x-text="pgStats ? pgStats.n_plus_one_count : 0"></span>
+                    <span> N+1 BURST</span>
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    id="btn-pg-stats-refresh"
+                    class="h-7 rounded-md border border-cyan-500/50 bg-cyan-500/10 px-2 text-[11px] font-medium text-cyan-800 transition hover:bg-cyan-500/20 disabled:opacity-50 dark:border-[#22D3EE]/50 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                    x-bind:disabled="pgStatsLoading"
+                    x-on:click="refreshPgStats(false)"
+                    x-text="pgStatsLoading ? 'Loading...' : 'Refresh'"
+                  ></button>
+                  <button
+                    type="button"
+                    id="btn-pg-stats-reset"
+                    class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 transition hover:border-[#F43F5E]/60 hover:text-rose-700 disabled:opacity-50 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:text-[#F43F5E]"
+                    x-bind:disabled="pgStatsLoading"
+                    x-on:click="resetPgStats()"
+                  >
+                    Reset Counters
+                  </button>
+                </div>
+              </div>
+
+              <div
+                x-show="pgStatsError"
+                x-cloak
+                class="border-b border-[#F43F5E]/30 bg-[#F43F5E]/10 px-4 py-2 text-[11px] text-rose-700 dark:text-[#F43F5E]"
+                x-text="pgStatsError"
+              ></div>
+
+              <div
+                x-show="pgStats && !pgStats.extension_enabled"
+                x-cloak
+                class="border-b border-[#F59E0B]/30 bg-[#F59E0B]/10 px-4 py-2 text-[11px] text-amber-800 dark:text-[#F59E0B]"
+              >
+                pg_stat_statements is not preloaded on this Postgres container. Recreate the stack to enable shared_preload_libraries=pg_stat_statements.
+              </div>
+
+              <div
+                x-show="!pgStats || !pgStats.queries || pgStats.queries.length === 0"
+                class="px-4 py-4 text-xs text-slate-500 dark:text-slate-400"
+              >
+                No pg_stat_statements rows captured yet. Click <span class="font-semibold text-slate-700 dark:text-slate-200">Refresh</span> (or <span class="font-semibold text-slate-700 dark:text-slate-200">SQL Stats</span> on the DB row) while Postgres is running.
+              </div>
+
+              <div
+                x-show="pgStats && pgStats.queries && pgStats.queries.length > 0"
+                class="w-full overflow-x-auto"
+              >
+                <table class="w-full table-fixed border-collapse text-left text-[11px]">
+                  <thead>
+                    <tr class="border-b border-slate-200 bg-slate-50/80 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:border-[#1E293B] dark:bg-[#0B0F17]/60 dark:text-slate-400">
+                      <th class="w-[50%] px-3 py-2 font-semibold">Query Fingerprint (Redacted)</th>
+                      <th class="w-[9%] px-2 py-2 text-right font-semibold">Calls</th>
+                      <th class="w-[16%] px-2 py-2 text-right font-semibold">Mean / Max</th>
+                      <th class="w-[9%] px-2 py-2 text-right font-semibold">Rows</th>
+                      <th class="w-[16%] px-3 py-2 text-right font-semibold">Flags</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-200 dark:divide-[#1E293B]">
+                    <template x-for="(row, idx) in (pgStats ? pgStats.queries : [])" x-bind:key="idx + '-' + row.query_fingerprint">
+                      <tr
+                        data-pg-stat-row
+                        class="hover:bg-slate-50/70 dark:hover:bg-[#172033]/50"
+                      >
+                        <td class="px-3 py-2 align-top">
+                          <div
+                            class="truncate font-mono text-[11px] text-slate-800 dark:text-slate-200"
+                            x-bind:title="row.query_fingerprint"
+                            x-text="row.query_fingerprint"
+                          ></div>
+                        </td>
+                        <td class="px-2 py-2 text-right align-top font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="row.calls"></td>
+                        <td class="px-2 py-2 text-right align-top font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          <span x-text="Number(row.mean_ms || 0).toFixed(1) + ' / ' + Number(row.max_ms || 0).toFixed(1) + ' ms'"></span>
+                        </td>
+                        <td class="px-2 py-2 text-right align-top font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="row.rows"></td>
+                        <td class="px-3 py-2 text-right align-top">
+                          <div class="inline-flex flex-wrap justify-end gap-1">
+                            <span
+                              x-show="row.probable_n_plus_one"
+                              class="rounded border border-[#F43F5E]/50 bg-[#F43F5E]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-700 dark:text-[#F43F5E]"
+                            >
+                              N+1 BURST
+                            </span>
+                            <span
+                              x-show="row.is_slow"
+                              class="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:text-[#F59E0B]"
+                            >
+                              SLOW
+                            </span>
+                            <span
+                              x-show="!row.probable_n_plus_one && !row.is_slow"
+                              class="rounded border border-[#10B981]/40 bg-[#10B981]/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-700 dark:text-[#10B981]"
+                            >
+                              OK
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
               </div>
             </div>
           </section>

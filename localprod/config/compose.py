@@ -221,6 +221,15 @@ def build_compose_dict(
         db_name = slug.replace("-", "_")
         services["postgres"] = {
             "image": POSTGRES_IMAGE,
+            "command": [
+                "postgres",
+                "-c",
+                "shared_preload_libraries=pg_stat_statements",
+                "-c",
+                "pg_stat_statements.track=all",
+                "-c",
+                "pg_stat_statements.max=5000",
+            ],
             "expose": ["5432"],
             "environment": {
                 "POSTGRES_DB": db_name,

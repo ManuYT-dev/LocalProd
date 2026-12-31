@@ -298,6 +298,27 @@ def test_control_panel_badges_drawers_and_confirmations(ui_page: Page) -> None:
     ui_page.locator("#btn-close-caddyfile").click()
     expect(caddy_modal).to_be_hidden()
 
+    # 9. Verify DB-side Postgres pg_stat_statements card badges, Reset Counters, and width fit.
+    pg_card = ui_page.locator("#pg-stats-card")
+    expect(pg_card).to_be_visible()
+    expect(ui_page.locator("#btn-db-pg-stats")).to_be_visible()
+    expect(pg_card).to_contain_text("N+1 BURST")
+    expect(pg_card).to_contain_text("SLOW")
+    expect(pg_card).to_contain_text("[REDACTED]")
+    expect(ui_page.locator("#pg-stats-slow-pill")).to_contain_text("1 SLOW")
+    expect(ui_page.locator("#pg-stats-n1-pill")).to_contain_text("1 N+1 BURST")
+    expect(pg_card.locator("[data-pg-stat-row]")).to_have_count(3)
+
+    scroll_width = ui_page.evaluate("document.documentElement.scrollWidth")
+    assert scroll_width <= 1024, (
+        f"Horizontal overflow on Control Panel with #pg-stats-card: scrollWidth={scroll_width}"
+    )
+
+    ui_page.locator("#btn-pg-stats-reset").click()
+    expect(ui_page.locator("#pg-stats-slow-pill")).to_contain_text("0 SLOW")
+    expect(ui_page.locator("#pg-stats-n1-pill")).to_contain_text("0 N+1 BURST")
+    expect(pg_card.locator("[data-pg-stat-row]")).to_have_count(0)
+
 
 def test_logs_drawer_filtering_and_failure_jump(ui_page: Page) -> None:
     """Verify #drawer-logs severity/regex filtering, invalid regex safety, and log jump."""

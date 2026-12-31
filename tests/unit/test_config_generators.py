@@ -326,6 +326,18 @@ class TestComposeGeneratorAndSchemaValidation:
         mailpit = compose_dict["services"]["mailpit"]
         assert mailpit["environment"]["MP_ENABLE_CHAOS"] == "true"
 
+        # Postgres enables DB-side pg_stat_statements without any in-app SQL profiler agent.
+        postgres_svc = compose_dict["services"]["postgres"]
+        assert postgres_svc["command"] == [
+            "postgres",
+            "-c",
+            "shared_preload_libraries=pg_stat_statements",
+            "-c",
+            "pg_stat_statements.track=all",
+            "-c",
+            "pg_stat_statements.max=5000",
+        ]
+
         # Toxiproxy NEVER uses NET_ADMIN or privileged.
         toxiproxy = compose_dict["services"]["toxiproxy"]
         assert "cap_add" not in toxiproxy

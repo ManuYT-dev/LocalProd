@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import Field
 
+from localprod.api.routes.recorder import collect_project_secrets_for_scrubber
 from localprod.api.security import require_auth
 from localprod.config.caddy import render_caddyfile
 from localprod.config.compose import write_runtime_configs
@@ -16,6 +17,7 @@ from localprod.config.paths import validate_slug
 from localprod.config.store import ENV_SECRETS_FILENAME, ProjectStore
 from localprod.docker.client import DockerError, DockerManager
 from localprod.docker.db_ops import DbAndMediaOps, validate_snapshot_name
+from localprod.docker.pg_stats import collect_pg_stat_summary, reset_pg_stat_statements
 from localprod.docker.ssl_ca import detect_lan_ip
 from localprod.docker.toxiproxy import (
     DEFAULT_PROXY_LISTEN,
@@ -25,7 +27,7 @@ from localprod.docker.toxiproxy import (
     ToxiproxyError,
     resolve_toxiproxy_admin_url,
 )
-from localprod.models import LocalProdModel, ProjectConfig, ServiceState
+from localprod.models import LocalProdModel, PgStatSummary, ProjectConfig, ServiceState
 
 router = APIRouter(prefix="/api/projects", tags=["services"])
 
@@ -132,6 +134,28 @@ class DbResetResponse(LocalProdModel):
     include_media: bool = False
     services: list[ServiceState] = Field(default_factory=list)
     logs: list[str] = Field(default_factory=list)
+
+
+class PgStatsResponse(LocalProdModel):
+    """Response payload returned by `GET /api/projects/{slug}/db/pg-stats`."""
+
+    slug: str
+    pg_stats: PgStatSummary
+
+
+class PgStatsResetRequest(LocalProdModel):
+    """Optional request body for resetting Postgres `pg_stat_statements` counters."""
+
+    db_name: str | None = Field(default=None)
+    db_user: str = Field(default="localprod")
+
+
+class PgStatsResetResponse(LocalProdModel):
+    """Response payload returned by `POST /api/projects/{slug}/db/pg-stats/reset`."""
+
+    slug: str
+    reset: bool = True
+    pg_stats: PgStatSummary
 
 
 class ProxyThrottlingRequest(LocalProdModel):
@@ -432,6 +456,93 @@ async def reset_db_and_media(
         )
 
     return await run_in_threadpool(_reset)
+
+
+@router.get("/{slug}/db/pg-stats", response_model=PgStatsResponse)
+async def get_db_pg_stats(
+    slug: str,
+    request: Request,
+    db_name: str | None = None,
+    db_user: str = "localprod",
+    slow_query_ms: float = 50.0,
+    n_plus_one_calls: int = 20,
+    top_n: int = 25,
+) -> PgStatsResponse:
+    """Collect redacted Postgres `pg_stat_statements` slow-query and N+1 summary."""
+    store = _get_store(request)
+    manager = _get_docker_manager(request)
+    valid_slug, _ = _load_project_or_http_error(store, slug)
+
+    resolved_db = _default_db_name(valid_slug, db_name)
+    cp_name = manager.resolve_compose_project(valid_slug)
+
+    def _collect() -> PgStatsResponse:
+        secret_keys, secret_values = collect_project_secrets_for_scrubber(store, valid_slug)
+        try:
+            summary = collect_pg_stat_summary(
+                cp_name,
+                db_name=resolved_db,
+                db_user=db_user,
+                secret_values=secret_values,
+                secret_keys=secret_keys,
+                slow_query_ms=slow_query_ms,
+                n_plus_one_calls=n_plus_one_calls,
+                top_n=top_n,
+                command_runner=manager._runner,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except DockerError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        return PgStatsResponse(slug=valid_slug, pg_stats=summary)
+
+    return await run_in_threadpool(_collect)
+
+
+@router.post(
+    "/{slug}/db/pg-stats/reset",
+    response_model=PgStatsResetResponse,
+    dependencies=[Depends(require_auth)],
+)
+async def reset_db_pg_stats(
+    slug: str,
+    request: Request,
+    payload: Annotated[PgStatsResetRequest | None, Body()] = None,
+) -> PgStatsResetResponse:
+    """Reset Postgres `pg_stat_statements` counters inside the running DB container."""
+    store = _get_store(request)
+    manager = _get_docker_manager(request)
+    valid_slug, _ = _load_project_or_http_error(store, slug)
+    req = payload if payload is not None else PgStatsResetRequest()
+
+    resolved_db = _default_db_name(valid_slug, req.db_name)
+    cp_name = manager.resolve_compose_project(valid_slug)
+
+    def _reset_stats() -> PgStatsResetResponse:
+        try:
+            reset_pg_stat_statements(
+                cp_name,
+                db_name=resolved_db,
+                db_user=req.db_user,
+                command_runner=manager._runner,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except DockerError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        stamp = datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
+        empty_summary = PgStatSummary(
+            extension_enabled=True,
+            slow_query_count=0,
+            n_plus_one_count=0,
+            queries=[],
+            collected_at=stamp,
+        )
+        return PgStatsResetResponse(slug=valid_slug, reset=True, pg_stats=empty_summary)
+
+    return await run_in_threadpool(_reset_stats)
 
 
 @router.post(

@@ -332,6 +332,9 @@
         workerInspectDrawer: null,
         mailpitChaosByProject: {},
         dbSnapshotMetaByProject: {},
+        pgStats: null,
+        pgStatsLoading: false,
+        pgStatsError: "",
         caddyCopied: false,
         logsCopied: false,
 
@@ -457,6 +460,8 @@
             this.demoApps = data.demo_apps || [];
             this.caddyfilePreview = data.caddyfile_preview || {};
             this.logsByProject = data.logs || {};
+            this.pgStats = data.pg_stats || null;
+            this.pgStatsError = "";
             this.isLoadRunning = Boolean(
               this.loadSnapshot && this.loadSnapshot.state === "running"
             );
@@ -1212,6 +1217,8 @@
             if (!this.mockMode) {
               this.shutdownDrainProbed = false;
               this.shutdownDrainSummary = { grace_period_s: 10, sigterm: null, sigkill: null };
+              this.pgStats = null;
+              this.pgStatsError = "";
             }
 
             if (result && result.services) {
@@ -1661,6 +1668,64 @@
             }
           } catch (err) {
             this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
+        /**
+         * Refresh DB-side Postgres pg_stat_statements slow-query & N+1 summary.
+         * @param {boolean} [scrollToCard=false]
+         */
+        async refreshPgStats(scrollToCard) {
+          if (!this.activeProjectSlug) {
+            return;
+          }
+          this.pgStatsLoading = true;
+          this.pgStatsError = "";
+          try {
+            const res = await window.LocalProdApi.getPgStats(this.activeProjectSlug);
+            this.pgStats = (res && res.pg_stats) || null;
+            if (scrollToCard) {
+              this.$nextTick(() => {
+                const el = document.getElementById("pg-stats-card");
+                if (el && typeof el.scrollIntoView === "function") {
+                  el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                }
+              });
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.pgStatsError = msg;
+            this.showToast(msg, "rose");
+          } finally {
+            this.pgStatsLoading = false;
+          }
+        },
+
+        /**
+         * Reset Postgres pg_stat_statements counters and clear displayed rows.
+         */
+        async resetPgStats() {
+          if (!this.activeProjectSlug) {
+            return;
+          }
+          this.pgStatsLoading = true;
+          this.pgStatsError = "";
+          try {
+            const res = await window.LocalProdApi.resetPgStats(this.activeProjectSlug);
+            this.pgStats = (res && res.pg_stats) || {
+              extension_enabled: true,
+              slow_query_count: 0,
+              n_plus_one_count: 0,
+              queries: [],
+              collected_at: "",
+            };
+            this.showToast("Postgres pg_stat_statements counters reset.", "emerald");
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.pgStatsError = msg;
+            this.showToast(msg, "rose");
+          } finally {
+            this.pgStatsLoading = false;
           }
         },
 
