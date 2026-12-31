@@ -14,6 +14,7 @@ from rich.table import Table
 
 from localprod import __version__
 from localprod.api.app import create_app
+from localprod.api.routes.load import _build_container_telemetry_fn
 from localprod.audit.security import run_security_audit
 from localprod.audit.smoke import run_smoke_test, summarize_smoke_checks
 from localprod.cli_runner import (
@@ -308,6 +309,8 @@ def _run_load_command(
     step_interval: int,
     p95_max: float,
     error_max: float,
+    max_rss_slope: float | None,
+    soak_warmup: float,
     https_port: int,
     report: str | None,
     report_out: Path | None,
@@ -325,6 +328,7 @@ def _run_load_command(
             step_interval_s=step_interval,
             p95_threshold_ms=p95_max,
             error_rate_threshold_pct=error_max,
+            soak_warmup_s=soak_warmup,
             personas=[
                 PersonaConfig(
                     id="cli-default",
@@ -344,6 +348,14 @@ def _run_load_command(
                     repo_dir=repo_dir,
                     resolved_secrets=resolved_secrets,
                 ) as ctx:
+                    ci_docker_manager = ctx.get("manager")
+                    if ci_docker_manager is None:
+                        ci_docker_manager = DockerManager(probe_cgroup_throttling=False)
+                    telemetry_fn = _build_container_telemetry_fn(
+                        ci_docker_manager,
+                        project,
+                        ctx["compose_project"],
+                    )
                     load_manager.start(
                         project.slug,
                         project,
@@ -353,6 +365,7 @@ def _run_load_command(
                         ca_cert_path=ctx["ca_cert_path"],
                         secret_values=list(resolved_secrets.values()),
                         secret_keys=list(resolved_secrets.keys()),
+                        telemetry_fn=telemetry_fn,
                         snapshot_interval_s=0.5,
                     )
                     snap = load_manager.wait_for_completion(
@@ -360,6 +373,13 @@ def _run_load_command(
                     )
                     result = load_manager.get_last_result(project.slug) or {}
             else:
+                docker_manager = DockerManager(probe_cgroup_throttling=False)
+                compose_project = docker_manager.resolve_compose_project(project.slug)
+                telemetry_fn = _build_container_telemetry_fn(
+                    docker_manager,
+                    project,
+                    compose_project,
+                )
                 load_manager.start(
                     project.slug,
                     project,
@@ -368,6 +388,7 @@ def _run_load_command(
                     https_port=https_port,
                     secret_values=list(resolved_secrets.values()),
                     secret_keys=list(resolved_secrets.keys()),
+                    telemetry_fn=telemetry_fn,
                     snapshot_interval_s=0.5,
                 )
                 snap = load_manager.wait_for_completion(
@@ -377,19 +398,39 @@ def _run_load_command(
         finally:
             load_manager.shutdown()
 
+        rss_suffix = ""
+        if snap.rss_slope_mb_per_min != 0.0 or snap.memory_leak_suspected:
+            eta_part = (
+                f" eta_oom={snap.rss_eta_oom_s:.0f}s"
+                if snap.rss_eta_oom_s is not None
+                else ""
+            )
+            rss_suffix = (
+                f" rss_slope={snap.rss_slope_mb_per_min:+.2f}MB/min"
+                f" R2={snap.rss_r_squared:.2f}{eta_part}"
+            )
         console.print(
             f"[cyan]{mode.title()} result:[/cyan] RPS={snap.rps:.2f} "
             f"p50={snap.p50_ms:.1f}ms p95={snap.p95_ms:.1f}ms p99={snap.p99_ms:.1f}ms "
-            f"err={snap.error_rate_pct:.2f}% VUs={snap.active_vus}"
+            f"err={snap.error_rate_pct:.2f}% VUs={snap.active_vus}{rss_suffix}"
+        )
+        rss_breached = (
+            max_rss_slope is not None and snap.rss_slope_mb_per_min > max_rss_slope
         )
         breached = (
             snap.p95_ms > p95_max
             or snap.error_rate_pct > error_max
             or bool(result.get("breakpoint_tripped", False))
+            or rss_breached
         )
         summary = f"{snap.state}: {snap.rps:.1f} RPS, p95 {snap.p95_ms:.1f} ms"
         if breached and result.get("breakpoint_reason"):
             summary = f"{summary} ({result['breakpoint_reason']})"
+        elif rss_breached and max_rss_slope is not None:
+            summary = (
+                f"{summary} (rss_slope {snap.rss_slope_mb_per_min:.2f}MB/min "
+                f"exceeded {max_rss_slope:.2f}MB/min)"
+            )
 
         if report:
             entry = RunHistoryEntry(
@@ -406,6 +447,8 @@ def _run_load_command(
                     "p99_ms": snap.p99_ms,
                     "error_rate_pct": snap.error_rate_pct,
                     "active_vus": snap.active_vus,
+                    "rss_slope_mb_per_min": snap.rss_slope_mb_per_min,
+                    "rss_r_squared": snap.rss_r_squared,
                 },
             )
             out_text = write_ci_report(
@@ -419,9 +462,14 @@ def _run_load_command(
                 console.print(out_text)
 
         if breached:
+            rss_detail = (
+                f", rss_slope={snap.rss_slope_mb_per_min:.2f}MB/min/{max_rss_slope:.2f}MB/min"
+                if rss_breached and max_rss_slope is not None
+                else ""
+            )
             raise CliRunFailure(
                 f"Threshold breached (p95={snap.p95_ms:.1f}ms/{p95_max:.1f}ms, "
-                f"err={snap.error_rate_pct:.2f}%/{error_max:.2f}%)"
+                f"err={snap.error_rate_pct:.2f}%/{error_max:.2f}%{rss_detail})"
             )
     except CliConfigError as exc:
         console.print(f"[bold red]Config/Secret error:[/bold red] {exc}")
@@ -445,6 +493,18 @@ def load(
     vus: int = typer.Option(5, "--vus", min=1),
     p95_max: float = typer.Option(500.0, "--p95-max", min=0.001),
     error_max: float = typer.Option(2.0, "--error-max", min=0.0, max=100.0),
+    max_rss_slope: float | None = typer.Option(
+        None,
+        "--max-rss-slope",
+        min=0.0,
+        help="Fail if post-warmup RSS leak slope exceeds MB/min.",
+    ),
+    soak_warmup: float = typer.Option(
+        5.0,
+        "--soak-warmup",
+        min=0.0,
+        help="Seconds excluded before RSS regression.",
+    ),
     https_port: int = typer.Option(443, "--https-port", min=1, max=65535),
     report: str | None = typer.Option(None, "--report", help="junit|json|markdown|html"),
     report_out: Annotated[
@@ -463,6 +523,8 @@ def load(
         step_interval=5,
         p95_max=p95_max,
         error_max=error_max,
+        max_rss_slope=max_rss_slope,
+        soak_warmup=soak_warmup,
         https_port=https_port,
         report=report,
         report_out=report_out,
@@ -482,6 +544,18 @@ def breakpoint(
     step_interval: int = typer.Option(5, "--step-interval", min=1),
     p95_max: float = typer.Option(500.0, "--p95-max", min=0.001),
     error_max: float = typer.Option(2.0, "--error-max", min=0.0, max=100.0),
+    max_rss_slope: float | None = typer.Option(
+        None,
+        "--max-rss-slope",
+        min=0.0,
+        help="Fail if post-warmup RSS leak slope exceeds MB/min.",
+    ),
+    soak_warmup: float = typer.Option(
+        5.0,
+        "--soak-warmup",
+        min=0.0,
+        help="Seconds excluded before RSS regression.",
+    ),
     https_port: int = typer.Option(443, "--https-port", min=1, max=65535),
     report: str | None = typer.Option(None, "--report", help="junit|json|markdown|html"),
     report_out: Annotated[
@@ -500,6 +574,8 @@ def breakpoint(
         step_interval=step_interval,
         p95_max=p95_max,
         error_max=error_max,
+        max_rss_slope=max_rss_slope,
+        soak_warmup=soak_warmup,
         https_port=https_port,
         report=report,
         report_out=report_out,

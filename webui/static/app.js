@@ -547,6 +547,35 @@
         },
 
         /**
+         * True when the active load snapshot flags a sustained post-warmup RSS memory leak.
+         */
+        get hasRssLeakAlert() {
+          return Boolean(this.loadSnapshot && this.loadSnapshot.memory_leak_suspected);
+        },
+
+        /**
+         * Format projected seconds until OOM 137 as a concise human-readable duration.
+         * @param {number|null|undefined} seconds
+         * @returns {string}
+         */
+        formatEtaOom(seconds) {
+          if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) {
+            return "n/a";
+          }
+          const total = Math.max(0, Math.round(Number(seconds)));
+          if (total < 60) {
+            return total + "s";
+          }
+          const hours = Math.floor(total / 3600);
+          const mins = Math.floor((total % 3600) / 60);
+          const secs = total % 60;
+          if (hours > 0) {
+            return hours + "h " + mins + "m";
+          }
+          return secs > 0 ? mins + "m " + secs + "s" : mins + "m";
+        },
+
+        /**
          * Active navigation item metadata.
          */
         get activeNavItem() {
@@ -1236,6 +1265,10 @@
                 cpu_pct: 0,
                 ram_mb: 0,
                 worker_starvation: false,
+                rss_slope_mb_per_min: 0,
+                rss_r_squared: 0,
+                rss_eta_oom_s: null,
+                memory_leak_suspected: false,
                 series: [],
                 failures: [],
               };
@@ -1368,6 +1401,7 @@
                 step_interval_s: 10,
                 p95_threshold_ms: 500.0,
                 error_rate_threshold_pct: 2.0,
+                soak_warmup_s: 5.0,
                 personas: [],
               };
               const res = await window.LocalProdApi.startLoadTest(
@@ -3374,6 +3408,21 @@
             this.loadSnapshot.ram_mb = ram;
             this.loadSnapshot.worker_starvation =
               (p50 > 0 && p95 / p50 >= 5) || (errRate > 1.0 && cpu < 40 && ram < 1638);
+            const ramCapMb =
+              this.activeProject &&
+              this.activeProject.resources &&
+              this.activeProject.resources.memory_mb
+                ? Number(this.activeProject.resources.memory_mb)
+                : 2048;
+            const rssSlope = Math.round((14.2 + n * 1.4) * 10) / 10;
+            const rssR2 = Math.min(0.99, Math.round((0.86 + n * 0.01) * 100) / 100);
+            const remainingMb = Math.max(0, ramCapMb - ram);
+            const etaOomS =
+              rssSlope > 0.01 ? Math.round((remainingMb / (rssSlope / 60)) * 10) / 10 : null;
+            this.loadSnapshot.rss_slope_mb_per_min = rssSlope;
+            this.loadSnapshot.rss_r_squared = rssR2;
+            this.loadSnapshot.rss_eta_oom_s = etaOomS;
+            this.loadSnapshot.memory_leak_suspected = n >= 2 && rssSlope >= 5.0 && rssR2 >= 0.7;
 
             // Append a redacted failure sample on ticks 1 and 4 so users can inspect immediately.
             if (n === 1 || n === 4) {

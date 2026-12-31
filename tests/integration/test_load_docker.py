@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from localprod.api.routes.load import _build_container_telemetry_fn
 from localprod.audit.transport import build_loopback_client
 from localprod.config.store import ProjectStore
 from localprod.docker.client import DockerError, DockerManager
@@ -31,6 +32,7 @@ pytestmark = pytest.mark.docker
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 MINIMAL_APP_DIR = REPO_ROOT / "tests" / "fixtures" / "minimal_app"
+BUGGY_DEMO_DIR = REPO_ROOT / "examples" / "buggy-demo"
 
 
 def _pick_ephemeral_port(preferred: int) -> int:
@@ -316,6 +318,168 @@ def test_live_load_mix_breakpoint_and_abort_over_https_h2(tmp_path: Path) -> Non
         assert aborted.state == "aborted"
         assert aborted.active_vus == 0
         assert abort_elapsed < 3.5
+    finally:
+        load_manager.shutdown()
+        try:
+            docker_manager.down(
+                compose_project,
+                runtime_dir=runtime_dir,
+                remove_volumes=True,
+                remove_orphans=True,
+            )
+        finally:
+            _run_docker_check(["volume", "rm", "-f", pki_volume], timeout_s=10.0)
+
+    rem_containers = _run_docker_check(
+        ["ps", "-a", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_containers.stdout.strip() == ""
+
+    rem_networks = _run_docker_check(
+        ["network", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_networks.stdout.strip() == ""
+
+    rem_volumes = _run_docker_check(
+        ["volume", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_volumes.stdout.strip() == ""
+
+    rem_pki = _run_docker_check(["volume", "ls", "--filter", f"name=^{pki_volume}$", "-q"])
+    assert rem_pki.stdout.strip() == ""
+
+
+def test_live_soak_rss_leak_slope_against_buggy_demo(tmp_path: Path) -> None:
+    """Measure sustained post-warmup RSS climb against `examples/buggy-demo` retained leak."""
+    short_id = secrets.token_hex(4)
+    compose_project = f"localprod_test_{short_id}"
+    pki_volume = f"localprod_test_pki_{short_id}"
+    http_port = _pick_ephemeral_port(18080)
+    https_port = _pick_ephemeral_port(18443)
+    if https_port == http_port:
+        https_port = _pick_ephemeral_port(0)
+
+    home_dir = tmp_path / "localprod_home"
+    runtime_dir = tmp_path / "runtime"
+    ca_cert_path = tmp_path / "root.crt"
+    app_dir = tmp_path / "buggy_demo"
+    shutil.copytree(
+        BUGGY_DEMO_DIR,
+        app_dir,
+        ignore=shutil.ignore_patterns(".localprod", "__pycache__", "*.pyc"),
+    )
+
+    store = ProjectStore(localprod_home=home_dir)
+    project = ProjectConfig(
+        slug=f"soak-{short_id}",
+        name="Buggy Demo Soak Target",
+        domain="test-soak.internal",
+        mode="managed",
+        path=str(app_dir),
+        framework="fastapi",
+        packager="requirements",
+        app_port=8002,
+        custom_dockerfile=True,
+        use_custom_dockerfile=True,
+        start_cmd="",
+        resources=ResourceLimits(
+            preset="tiny",
+            cpus=0.5,
+            memory_mb=512,
+            swap_lock=True,
+            pids_limit=256,
+        ),
+        profiles=[],
+    )
+    store.save_project(project)
+    store.trust_workspace(app_dir)
+    trusted_project = store.get_project(project.slug)
+
+    docker_manager = DockerManager(
+        localprod_home=home_dir,
+        project_store=store,
+        probe_cgroup_throttling=False,
+    )
+    load_manager = LoadTestManager()
+    load_manager.prewarm()
+
+    try:
+        states = docker_manager.up(
+            trusted_project,
+            project_dir=app_dir,
+            runtime_dir=runtime_dir,
+            http_port=http_port,
+            https_port=https_port,
+            compose_project=compose_project,
+            build=True,
+            pki_volume=pki_volume,
+            bind_host="127.0.0.1",
+        )
+        by_svc = {svc.id: svc for svc in states}
+        assert by_svc["proxy"].status == "running"
+        assert by_svc["app"].status == "running"
+
+        _wait_and_extract_root_ca(
+            compose_project,
+            pki_volume=pki_volume,
+            out_path=ca_cert_path,
+        )
+        _wait_for_stack_ready(
+            trusted_project.domain,
+            http_port,
+            https_port,
+            ca_cert_path,
+        )
+
+        leak_flow = FlowDefinition(
+            id="flow-soak-leak",
+            name="Retained RSS Leak Soak",
+            source="manual",
+            steps=[
+                FlowStep(
+                    id="s1",
+                    method="GET",
+                    path="/bug/memory-spike?mb=6&retain=true",
+                    status_expected=200,
+                )
+            ],
+        )
+        soak_cfg = LoadTestConfig(
+            mode="mix",
+            ramp_up_s=0,
+            duration_s=7,
+            soak_warmup_s=1.0,
+            personas=[
+                PersonaConfig(
+                    id="p-soak",
+                    name="Soak Leak VU",
+                    flow_id=leak_flow.id,
+                    virtual_users=1,
+                    think_time_s=0.8,
+                )
+            ],
+        )
+        telemetry_fn = _build_container_telemetry_fn(
+            docker_manager,
+            trusted_project,
+            compose_project,
+        )
+        load_manager.start(
+            trusted_project.slug,
+            trusted_project,
+            soak_cfg,
+            [leak_flow],
+            https_port=https_port,
+            ca_cert_path=ca_cert_path,
+            telemetry_fn=telemetry_fn,
+            snapshot_interval_s=0.5,
+        )
+        soak_snap = load_manager.wait_for_completion(trusted_project.slug, timeout_s=300.0)
+        assert soak_snap.state == "completed"
+        assert soak_snap.error_rate_pct == 0.0
+        assert soak_snap.rss_slope_mb_per_min > 0.0, soak_snap.model_dump()
+        assert soak_snap.rss_r_squared > 0.5, soak_snap.model_dump()
+        assert soak_snap.rss_eta_oom_s is not None
     finally:
         load_manager.shutdown()
         try:

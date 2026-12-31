@@ -23,6 +23,7 @@ from localprod.config.store import ProjectStore
 from localprod.load.manager import LoadTestManager
 from localprod.load.metrics import (
     build_scrubbed_failure_sample,
+    compute_rss_leak_slope,
     detect_worker_starvation,
     percentile,
     summarize_samples,
@@ -349,6 +350,135 @@ def test_detect_worker_starvation_positive_and_negative_cases() -> None:
         )
         is False
     )
+
+
+def test_compute_rss_leak_slope_flat_warmup_climb_and_min_points() -> None:
+    """Verify post-warmup linear-regression RSS slope, R^2, ETA to OOM, and leak flagging."""
+    # 1. Flat RSS yields slope=0.0, r_squared=0.0 (not NaN/1.0), and no leak alert.
+    flat = compute_rss_leak_slope(
+        [(6.0, 128.0), (12.0, 128.0), (18.0, 128.0), (24.0, 128.0)],
+        warmup_s=5.0,
+        ram_cap_mb=512.0,
+    )
+    assert flat["sample_count"] == 4
+    assert flat["rss_slope_mb_per_min"] == 0.0
+    assert flat["rss_r_squared"] == 0.0
+    assert flat["rss_eta_oom_s"] is None
+    assert flat["memory_leak_suspected"] is False
+
+    # 2. Warmup-only spike (< warmup_s) is excluded cleanly from regression.
+    warmup_only = compute_rss_leak_slope(
+        [
+            (0.5, 40.0),
+            (2.0, 160.0),
+            (4.5, 220.0),
+            (6.0, 120.0),
+            (10.0, 120.0),
+            (14.0, 120.0),
+            (18.0, 120.0),
+        ],
+        warmup_s=5.0,
+        ram_cap_mb=512.0,
+    )
+    assert warmup_only["sample_count"] == 4
+    assert warmup_only["rss_slope_mb_per_min"] == 0.0
+    assert warmup_only["rss_r_squared"] == 0.0
+    assert warmup_only["memory_leak_suspected"] is False
+
+    # 3. Sustained linear climb (+0.5 MB/s = +30.0 MB/min) flags leak with exact ETA to 512 MB.
+    climbing = compute_rss_leak_slope(
+        [
+            (1.0, 999.0),  # excluded warmup outlier
+            (6.0, 100.0),
+            (12.0, 103.0),
+            (18.0, 106.0),
+            (24.0, 109.0),
+            (30.0, 112.0),
+        ],
+        warmup_s=5.0,
+        ram_cap_mb=512.0,
+    )
+    assert climbing["sample_count"] == 5
+    assert climbing["rss_slope_mb_per_min"] == 30.0
+    assert climbing["rss_r_squared"] > 0.99
+    assert climbing["rss_eta_oom_s"] == 800.0
+    assert climbing["memory_leak_suspected"] is True
+
+    # 4. At or above cap reports 0.0s ETA.
+    at_cap = compute_rss_leak_slope(
+        [(6.0, 500.0), (12.0, 506.0), (18.0, 512.0), (24.0, 518.0)],
+        warmup_s=5.0,
+        ram_cap_mb=512.0,
+    )
+    assert at_cap["rss_eta_oom_s"] == 0.0
+    assert at_cap["memory_leak_suspected"] is True
+
+    # 5. Insufficient post-warmup points (< min_points) computes slope but does not flag leak.
+    too_few = compute_rss_leak_slope(
+        [(6.0, 100.0), (12.0, 106.0), (18.0, 112.0)],
+        warmup_s=5.0,
+        ram_cap_mb=512.0,
+        min_points=4,
+    )
+    assert too_few["sample_count"] == 3
+    assert too_few["rss_slope_mb_per_min"] == 60.0
+    assert too_few["rss_r_squared"] > 0.99
+    assert too_few["memory_leak_suspected"] is False
+
+    # 6. Zero variance in x returns safe zeros without ZeroDivisionError.
+    zero_x = compute_rss_leak_slope([(10.0, 100.0), (10.0, 120.0)], warmup_s=5.0, ram_cap_mb=512.0)
+    assert zero_x["rss_slope_mb_per_min"] == 0.0
+    assert zero_x["rss_r_squared"] == 0.0
+    assert zero_x["rss_eta_oom_s"] is None
+    assert zero_x["memory_leak_suspected"] is False
+
+
+def test_load_manager_tracks_rss_slope_and_preserves_on_zero_final_telemetry() -> None:
+    """`LoadTestManager` computes RSS slope from telemetry and retains it if final RAM reads 0."""
+    readings = iter([(10.0, 100.0), (10.0, 106.0), (10.0, 112.0), (10.0, 118.0), (0.0, 0.0)])
+    manager = LoadTestManager(mp_context=_ThreadMpContext())
+    from localprod.load.manager import _RunHandle
+
+    handle = _RunHandle(
+        slug="soak-unit",
+        process=None,
+        snapshot_queue=None,
+        abort_event=threading.Event(),
+        cpu_cap_pct=100.0,
+        ram_cap_mb=512.0,
+        telemetry_fn=lambda: next(readings),
+        soak_warmup_s=5.0,
+    )
+    series: list[dict[str, Any]] = []
+    failures_by_id: dict[str, Any] = {}
+    failure_order: list[str] = []
+
+    for elapsed_s in (6.0, 12.0, 18.0, 24.0):
+        manager._apply_worker_message(
+            handle,
+            {"state": "running", "elapsed_s": elapsed_s, "rps": 20.0, "active_vus": 1},
+            series,
+            failures_by_id,
+            failure_order,
+        )
+    # Final message arrives with telemetry returning (0.0, 0.0) -> slope must NOT be zeroed out.
+    manager._apply_worker_message(
+        handle,
+        {"state": "completed", "final": True, "elapsed_s": 30.0, "rps": 20.0, "active_vus": 1},
+        series,
+        failures_by_id,
+        failure_order,
+    )
+
+    snap = manager.get_snapshot("soak-unit")
+    last = manager.get_last_result("soak-unit")
+    assert snap.rss_slope_mb_per_min == 60.0
+    assert snap.rss_r_squared > 0.99
+    assert snap.memory_leak_suspected is True
+    assert snap.rss_eta_oom_s == 394.0
+    assert last is not None
+    assert last["rss_slope_mb_per_min"] == 60.0
+    assert last["memory_leak_suspected"] is True
 
 
 def test_build_scrubbed_failure_sample_redacts_all_secret_variants() -> None:

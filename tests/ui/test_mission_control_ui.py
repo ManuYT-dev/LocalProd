@@ -200,9 +200,11 @@ def test_control_panel_badges_drawers_and_confirmations(ui_page: Page) -> None:
     app_row = ui_page.locator('[data-service-row="app"]')
     worker_row = ui_page.locator('[data-service-row="worker"]')
 
-    # 1. OOM 137 and THROTTLED badges visible in summary header and service rows.
+    # 1. OOM 137, THROTTLED, and RSS LEAK badges visible in summary header and service rows.
     expect(ui_page.get_by_text("OOM 137 Detected")).to_be_visible()
     expect(ui_page.get_by_text("CPU Throttled")).to_be_visible()
+    expect(ui_page.locator("#badge-header-rss-leak")).to_be_visible()
+    expect(ui_page.locator("#badge-header-rss-leak")).to_contain_text("RSS LEAK")
     expect(worker_row.get_by_text("OOM 137")).to_be_visible()
     expect(app_row.get_by_text("THROTTLED")).to_be_visible()
 
@@ -658,9 +660,20 @@ def test_smoke_trust_flow_har_and_demos(ui_page: Page) -> None:
 
 def test_load_abort_profiler_history_and_tutorials(ui_page: Page) -> None:
     """Verify Breakpoint load test + Chart.js + Abort, Profiler, Run History diff, and tutorials."""
-    # 1. Load & Breakpoint: switch to Find My Limit, run, verify live charts, hit Abort, failures.
+    # 1. Load & Breakpoint: verify RSS leak banner, switch to Find My Limit, run, charts, Abort.
     ui_page.locator('[data-nav-tab="load"]').click()
     expect(ui_page.locator("#view-load")).to_be_visible()
+
+    expect(ui_page.locator("#badge-header-rss-leak")).to_be_visible()
+    leak_banner = ui_page.locator("#memory-leak-banner")
+    expect(leak_banner).to_be_visible()
+    expect(leak_banner).to_contain_text("MB/min")
+    expect(leak_banner).to_contain_text("R²")
+    expect(leak_banner).to_contain_text("OOM 137")
+    load_scroll_width = ui_page.evaluate("document.documentElement.scrollWidth")
+    assert load_scroll_width <= 1024, (
+        f"Horizontal overflow on Load view with #memory-leak-banner: {load_scroll_width} > 1024"
+    )
 
     breakpoint_btn = ui_page.locator("#btn-load-mode-breakpoint")
     breakpoint_btn.click()

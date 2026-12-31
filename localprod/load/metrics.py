@@ -76,6 +76,87 @@ def detect_worker_starvation(
     return bool(cpu_ok and ram_ok)
 
 
+def compute_rss_leak_slope(
+    samples: Sequence[tuple[float, float]],
+    *,
+    warmup_s: float = 5.0,
+    ram_cap_mb: float | None = None,
+    slope_threshold_mb_per_min: float = 5.0,
+    min_r_squared: float = 0.70,
+    min_points: int = 4,
+) -> dict[str, Any]:
+    """Fit post-warmup OLS linear regression to `(elapsed_s, ram_mb)` RSS samples."""
+    min_elapsed = max(0.0, float(warmup_s))
+    filtered: list[tuple[float, float]] = []
+    for raw_t, raw_ram in samples:
+        t_val = float(raw_t)
+        ram_val = float(raw_ram)
+        if not (math.isfinite(t_val) and math.isfinite(ram_val)):
+            continue
+        if t_val < min_elapsed or ram_val <= 0.0:
+            continue
+        filtered.append((t_val, ram_val))
+
+    count = len(filtered)
+    if count < 2:
+        return {
+            "sample_count": count,
+            "rss_slope_mb_per_min": 0.0,
+            "rss_r_squared": 0.0,
+            "rss_eta_oom_s": None,
+            "memory_leak_suspected": False,
+        }
+
+    mean_x = sum(x for x, _ in filtered) / count
+    mean_y = sum(y for _, y in filtered) / count
+    var_x = sum((x - mean_x) ** 2 for x, _ in filtered)
+    if var_x <= 0.0:
+        return {
+            "sample_count": count,
+            "rss_slope_mb_per_min": 0.0,
+            "rss_r_squared": 0.0,
+            "rss_eta_oom_s": None,
+            "memory_leak_suspected": False,
+        }
+
+    cov_xy = sum((x - mean_x) * (y - mean_y) for x, y in filtered)
+    var_y = sum((y - mean_y) ** 2 for _, y in filtered)
+    slope_s = cov_xy / var_x
+    slope_mb_per_min = round(slope_s * 60.0, 2)
+    if slope_mb_per_min == 0.0:
+        slope_mb_per_min = 0.0
+
+    if var_y <= 0.0:
+        r_squared = 0.0
+    else:
+        raw_r2 = (cov_xy * cov_xy) / (var_x * var_y)
+        r_squared = round(max(0.0, min(1.0, raw_r2)), 4)
+        if r_squared == 0.0:
+            r_squared = 0.0
+
+    eta_oom_s: float | None = None
+    if slope_s > (0.01 / 60.0) and ram_cap_mb is not None and float(ram_cap_mb) > 0.0:
+        cap = float(ram_cap_mb)
+        current_ram = filtered[-1][1]
+        if current_ram >= cap:
+            eta_oom_s = 0.0
+        else:
+            eta_oom_s = round((cap - current_ram) / slope_s, 1)
+
+    memory_leak_suspected = bool(
+        count >= int(min_points)
+        and slope_mb_per_min >= float(slope_threshold_mb_per_min)
+        and r_squared >= float(min_r_squared)
+    )
+    return {
+        "sample_count": count,
+        "rss_slope_mb_per_min": slope_mb_per_min,
+        "rss_r_squared": r_squared,
+        "rss_eta_oom_s": eta_oom_s,
+        "memory_leak_suspected": memory_leak_suspected,
+    }
+
+
 def _scrub_inline_sensitive(text: str, scrubber: FlowScrubber) -> str:
     """Apply `FlowScrubber` plus inline header/key-value redaction in memory."""
     if not text:
@@ -193,6 +274,7 @@ def summarize_samples(
 
 __all__ = [
     "build_scrubbed_failure_sample",
+    "compute_rss_leak_slope",
     "detect_worker_starvation",
     "percentile",
     "summarize_samples",

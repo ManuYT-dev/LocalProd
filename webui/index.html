@@ -505,6 +505,14 @@
                 CPU Throttled
               </span>
               <span
+                x-cloak
+                x-show="hasRssLeakAlert"
+                id="badge-header-rss-leak"
+                class="inline-flex items-center gap-1 rounded-full border border-[#F43F5E]/50 bg-[#F43F5E]/10 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-[#F43F5E]"
+              >
+                RSS LEAK
+              </span>
+              <span
                 class="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] dark:border-[#1E293B] dark:bg-[#121826]"
               >
                 <span
@@ -1997,11 +2005,11 @@
                 </div>
               </div>
 
-              <!-- Config Strip: Ramp-up, Duration + Breakpoint Controls -->
+              <!-- Config Strip: Ramp-up, Duration, Soak Warmup + Breakpoint Controls -->
               <template x-if="loadConfig">
-              <div class="mt-3 grid grid-cols-2 gap-2 border-t border-slate-200 pt-3 sm:grid-cols-3 lg:grid-cols-6 dark:border-[#1E293B]">
-                <div>
-                  <label for="input-load-ramp" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Ramp-up (s)</label>
+              <div class="mt-3 grid grid-cols-2 gap-2 border-t border-slate-200 pt-3 sm:grid-cols-4 lg:grid-cols-7 dark:border-[#1E293B]">
+                <div class="min-w-0">
+                  <label for="input-load-ramp" class="block truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Ramp-up (s)</label>
                   <input
                     id="input-load-ramp"
                     type="number"
@@ -2010,8 +2018,8 @@
                     x-model.number="loadConfig.ramp_up_s"
                   />
                 </div>
-                <div>
-                  <label for="input-load-duration" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Duration (s)</label>
+                <div class="min-w-0">
+                  <label for="input-load-duration" class="block truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Duration (s)</label>
                   <input
                     id="input-load-duration"
                     type="number"
@@ -2020,8 +2028,19 @@
                     x-model.number="loadConfig.duration_s"
                   />
                 </div>
-                <div x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
-                  <label for="input-load-step-users" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Step Users (+N)</label>
+                <div class="min-w-0">
+                  <label for="input-load-soak-warmup" class="block truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Warmup (s)</label>
+                  <input
+                    id="input-load-soak-warmup"
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    class="mt-1 h-8 w-full rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs tabular-nums focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#0B0F17]"
+                    x-model.number="loadConfig.soak_warmup_s"
+                  />
+                </div>
+                <div class="min-w-0" x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
+                  <label for="input-load-step-users" class="block truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Step Users (+N)</label>
                   <input
                     id="input-load-step-users"
                     type="number"
@@ -2030,8 +2049,8 @@
                     x-model.number="loadConfig.step_users"
                   />
                 </div>
-                <div x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
-                  <label for="input-load-step-interval" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Step Interval (s)</label>
+                <div class="min-w-0" x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
+                  <label for="input-load-step-interval" class="block truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Step Interval (s)</label>
                   <input
                     id="input-load-step-interval"
                     type="number"
@@ -2040,8 +2059,8 @@
                     x-model.number="loadConfig.step_interval_s"
                   />
                 </div>
-                <div x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
-                  <label for="input-load-p95-threshold" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">p95 Threshold (ms)</label>
+                <div class="min-w-0" x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
+                  <label for="input-load-p95-threshold" class="block truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">p95 Cap (ms)</label>
                   <input
                     id="input-load-p95-threshold"
                     type="number"
@@ -2050,8 +2069,8 @@
                     x-model.number="loadConfig.p95_threshold_ms"
                   />
                 </div>
-                <div x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
-                  <label for="input-load-err-threshold" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Error Rate (%)</label>
+                <div class="min-w-0" x-bind:class="loadConfig && loadConfig.mode === 'breakpoint' ? '' : 'opacity-55'">
+                  <label for="input-load-err-threshold" class="block truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Error Rate (%)</label>
                   <input
                     id="input-load-err-threshold"
                     type="number"
@@ -2087,6 +2106,43 @@
                 while app CPU remains <span class="font-mono tabular-nums">&lt; 40%</span>
                 (<span class="font-mono tabular-nums" x-text="loadSnapshot ? loadSnapshot.cpu_pct.toFixed(1) + '%' : '—'"></span>)
                 and RAM <span class="font-mono tabular-nums">&lt; 80%</span>. Consider increasing Gunicorn/Uvicorn workers.
+              </p>
+            </div>
+
+            <!-- Continuous Soak RSS Memory-Leak Alert Banner -->
+            <div
+              x-cloak
+              x-show="loadSnapshot && loadSnapshot.memory_leak_suspected"
+              id="memory-leak-banner"
+              class="rounded-xl border border-[#F43F5E]/60 bg-[#F43F5E]/10 px-4 py-3 text-xs text-rose-900 dark:text-rose-200"
+              role="alert"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="rounded border border-[#F43F5E]/60 bg-[#F43F5E]/20 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-rose-700 dark:text-[#F43F5E]">
+                    RSS LEAK
+                  </span>
+                  <span class="font-semibold">Sustained Memory Leak Suspected</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+                  <span
+                    class="rounded bg-[#F43F5E]/15 px-2 py-0.5 font-semibold text-rose-800 dark:text-[#F43F5E]"
+                    x-text="loadSnapshot ? '+' + Number(loadSnapshot.rss_slope_mb_per_min || 0).toFixed(1) + ' MB/min' : '—'"
+                  ></span>
+                  <span
+                    class="rounded bg-black/5 px-2 py-0.5 dark:bg-white/10"
+                    x-text="loadSnapshot ? 'R² ' + Number(loadSnapshot.rss_r_squared || 0).toFixed(2) : '—'"
+                  ></span>
+                  <span
+                    class="rounded bg-black/5 px-2 py-0.5 dark:bg-white/10"
+                    x-text="'ETA to OOM 137: ' + formatEtaOom(loadSnapshot ? loadSnapshot.rss_eta_oom_s : null)"
+                  ></span>
+                </div>
+              </div>
+              <p class="mt-1 text-[11px] leading-relaxed">
+                Post-warmup linear regression detected steady RSS growth without GC recovery. Capture a heap profile
+                (<span class="font-mono">memray</span> / <span class="font-mono">pprof-heap</span> / <span class="font-mono">node-heap</span>)
+                or set <span class="font-mono">--max-rss-slope</span> in CI to block regressions before OOM 137.
               </p>
             </div>
 

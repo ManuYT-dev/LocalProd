@@ -100,7 +100,7 @@ def _build_container_telemetry_fn(
 
     def _poll() -> tuple[float, float]:
         now = time.monotonic()
-        if now - last_sample[2] < 2.0:
+        if now - last_sample[2] < 1.0:
             return last_sample[0], last_sample[1]
         last_sample[2] = now
         try:
@@ -174,6 +174,7 @@ async def start_project_load_test(
         step_interval_s=opts.step_interval_s,
         p95_threshold_ms=opts.p95_threshold_ms,
         error_rate_threshold_pct=opts.error_rate_threshold_pct,
+        soak_warmup_s=opts.soak_warmup_s,
         personas=opts.personas,
     )
 
@@ -248,6 +249,8 @@ async def start_project_load_test(
                     "error_rate_pct": final_snap.error_rate_pct,
                     "active_vus": final_snap.active_vus,
                     "workers": project.workers,
+                    "rss_slope_mb_per_min": final_snap.rss_slope_mb_per_min,
+                    "rss_r_squared": final_snap.rss_r_squared,
                 },
             )
 

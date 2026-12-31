@@ -290,6 +290,123 @@ def test_load_and_breakpoint_ci_exit_codes(
     assert bp_fail.exit_code == 1
 
 
+def test_load_cli_max_rss_slope_and_soak_warmup_options(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `--max-rss-slope` and `--soak-warmup` flags and exit code 1 on RSS leak breach."""
+    monkeypatch.setenv("NO_COLOR", "1")
+    help_load = runner.invoke(cli_module.app, ["load", "--help"])
+    assert help_load.exit_code == 0
+    assert "--max-rss-slope" in help_load.output
+    assert "--soak-warmup" in help_load.output
+
+    help_bp = runner.invoke(cli_module.app, ["breakpoint", "--help"])
+    assert help_bp.exit_code == 0
+    assert "--max-rss-slope" in help_bp.output
+    assert "--soak-warmup" in help_bp.output
+
+    repo_dir = tmp_path / "soak_repo"
+    _write_repo_project(repo_dir, with_secret=False)
+
+    @contextmanager
+    def _fake_stack(*args: Any, **kwargs: Any):
+        yield {
+            "compose_project": "localprod_test_soak",
+            "http_port": 18080,
+            "https_port": 18443,
+            "ca_cert_path": tmp_path / "root.crt",
+        }
+
+    monkeypatch.setattr(cli_module, "ci_ephemeral_stack", _fake_stack)
+    captured: dict[str, Any] = {}
+
+    class _FakeSoakMgr:
+        snap = LoadTestSnapshot(
+            state="completed",
+            rps=90.0,
+            p50_ms=15.0,
+            p95_ms=45.0,
+            p99_ms=60.0,
+            error_rate_pct=0.0,
+            active_vus=2,
+            rss_slope_mb_per_min=3.2,
+            rss_r_squared=0.88,
+            rss_eta_oom_s=4200.0,
+            memory_leak_suspected=False,
+        )
+
+        def prewarm(self) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            return None
+
+        def start(self, *args: Any, **kwargs: Any) -> LoadTestSnapshot:
+            captured["config"] = args[2]
+            captured["telemetry_fn"] = kwargs.get("telemetry_fn")
+            return self.snap
+
+        def wait_for_completion(self, *args: Any, **kwargs: Any) -> LoadTestSnapshot:
+            return self.snap
+
+        def get_last_result(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {"breakpoint_tripped": False, "breakpoint_reason": ""}
+
+    monkeypatch.setattr(cli_module, "LoadTestManager", _FakeSoakMgr)
+
+    # Under --max-rss-slope -> exit 0.
+    ok_res = runner.invoke(
+        cli_module.app,
+        [
+            "load",
+            "--path",
+            str(repo_dir),
+            "--ci",
+            "--duration",
+            "5",
+            "--soak-warmup",
+            "2.5",
+            "--max-rss-slope",
+            "5.0",
+        ],
+    )
+    assert ok_res.exit_code == 0, ok_res.output
+    assert captured["config"].soak_warmup_s == 2.5
+    assert callable(captured["telemetry_fn"])
+    assert "rss_slope=+3.20MB/min" in ok_res.output
+
+    # Exceeding --max-rss-slope -> exit 1.
+    _FakeSoakMgr.snap = LoadTestSnapshot(
+        state="completed",
+        rps=90.0,
+        p50_ms=15.0,
+        p95_ms=45.0,
+        p99_ms=60.0,
+        error_rate_pct=0.0,
+        active_vus=2,
+        rss_slope_mb_per_min=19.5,
+        rss_r_squared=0.96,
+        rss_eta_oom_s=900.0,
+        memory_leak_suspected=True,
+    )
+    breach_res = runner.invoke(
+        cli_module.app,
+        [
+            "load",
+            "--path",
+            str(repo_dir),
+            "--ci",
+            "--duration",
+            "5",
+            "--max-rss-slope",
+            "5.0",
+        ],
+    )
+    assert breach_res.exit_code == 1
+    assert "rss_slope=" in breach_res.output
+
+
 def test_write_ci_reports_and_uninstall_guard(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

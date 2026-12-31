@@ -41,6 +41,9 @@ MISCONFIG_FLAG_PATH = Path("/tmp/localprod_buggy_misconfig.flag")
 # Cooperative stop hook checked by `burn_cpu_forever()` so unit tests and SIGTERM unwind cleanly.
 _stop_loops_event = threading.Event()
 _misconfig_lock = threading.Lock()
+_retained_chunks: list[bytearray] = []
+_retained_lock = threading.Lock()
+_MAX_RETAINED_BYTES = 256 * 1024 * 1024
 
 
 def _seed_mounted_volumes() -> None:
@@ -313,8 +316,46 @@ async def bug_slow_block(
 def bug_memory_spike(
     mb: int = Query(default=620, ge=1, le=1024),
     hold_seconds: float = Query(default=10.0, ge=0.05, le=60.0),
+    retain: bool = Query(default=False),
+    reset: bool = Query(default=False),
 ) -> JSONResponse:
-    """Allocate and touch real RSS pages to trigger OOM `137` under `Tiny VPS` + Swap-Lock."""
+    """Allocate and touch real RSS pages to trigger OOM `137` or a retained soak memory leak."""
+    if reset:
+        with _retained_lock:
+            _retained_chunks.clear()
+        return JSONResponse(
+            {
+                "status": "ok",
+                "fault": "memory_spike",
+                "retained_mb": 0,
+                "reset": True,
+            }
+        )
+
+    if retain:
+        req_bytes = int(mb) * 1024 * 1024
+        with _retained_lock:
+            current_bytes = sum(len(chunk) for chunk in _retained_chunks)
+            remaining_bytes = max(0, _MAX_RETAINED_BYTES - current_bytes)
+            alloc_bytes = min(req_bytes, remaining_bytes)
+            if alloc_bytes > 0:
+                buf = bytearray(alloc_bytes)
+                for offset in range(0, alloc_bytes, 4096):
+                    buf[offset] = 1
+                _retained_chunks.append(buf)
+            total_retained_mb = round(
+                sum(len(chunk) for chunk in _retained_chunks) / (1024 * 1024), 2
+            )
+        return JSONResponse(
+            {
+                "status": "ok",
+                "fault": "memory_spike",
+                "allocated_mb": round(alloc_bytes / (1024 * 1024), 2),
+                "retained_mb": total_retained_mb,
+                "retain": True,
+            }
+        )
+
     total_bytes = int(mb) * 1024 * 1024
     buf = bytearray(total_bytes)
     for offset in range(0, total_bytes, 4096):

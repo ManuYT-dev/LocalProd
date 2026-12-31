@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
-from localprod.load.metrics import detect_worker_starvation
+from localprod.load.metrics import compute_rss_leak_slope, detect_worker_starvation
 from localprod.load.worker import run_load_worker_daemon, run_load_worker_process
 from localprod.models import (
     FlowDefinition,
@@ -27,6 +27,7 @@ from localprod.recorder.scrubber import FlowScrubber
 
 MAX_SERIES_POINTS: Final[int] = 60
 MAX_FAILURE_SAMPLES: Final[int] = 25
+MAX_RSS_SAMPLES: Final[int] = 300
 
 
 @dataclass
@@ -55,13 +56,29 @@ class _RunHandle:
     secret_values: tuple[str, ...] = ()
     secret_keys: tuple[str, ...] = ()
     consumer_thread: threading.Thread | None = None
+    telemetry_thread: threading.Thread | None = None
     temp_ca_path: Path | None = None
     stop_consumer: threading.Event = field(default_factory=threading.Event)
+    stop_telemetry: threading.Event = field(default_factory=threading.Event)
+    latest_telemetry: tuple[float, float] | None = None
+    pending_rss_samples: list[tuple[float, float]] = field(default_factory=list)
     aborted_by_manager: bool = False
     completion_notified: bool = False
     run_token: str | None = None
     standby_worker: _StandbyWorker | None = None
     discard_standby: bool = False
+    soak_warmup_s: float = 5.0
+    start_monotonic: float = field(default_factory=time.monotonic)
+    rss_samples: list[tuple[float, float]] = field(default_factory=list)
+    last_rss_stats: dict[str, Any] = field(
+        default_factory=lambda: {
+            "sample_count": 0,
+            "rss_slope_mb_per_min": 0.0,
+            "rss_r_squared": 0.0,
+            "rss_eta_oom_s": None,
+            "memory_leak_suspected": False,
+        }
+    )
 
 
 class LoadTestManager:
@@ -198,6 +215,24 @@ class LoadTestManager:
                 matched.append(scrubbed[:400])
         return matched[-20:]
 
+    def _run_telemetry_poller(self, handle: _RunHandle) -> None:
+        """Poll `handle.telemetry_fn` off the consumer thread so slow Docker stats never lag."""
+        if handle.telemetry_fn is None:
+            return
+        while not handle.stop_telemetry.is_set():
+            poll_start = time.monotonic()
+            cpu_pct, ram_mb = self._safe_read_telemetry(handle.telemetry_fn)
+            if handle.stop_telemetry.is_set():
+                break
+            sample_elapsed = max(0.0, time.monotonic() - handle.start_monotonic)
+            with self._lock:
+                handle.latest_telemetry = (cpu_pct, ram_mb)
+                if ram_mb > 0.0:
+                    handle.pending_rss_samples.append((sample_elapsed, ram_mb))
+            remaining = max(0.0, 1.0 - (time.monotonic() - poll_start))
+            if remaining > 0.0:
+                handle.stop_telemetry.wait(timeout=remaining)
+
     def _apply_worker_message(
         self,
         handle: _RunHandle,
@@ -207,7 +242,48 @@ class LoadTestManager:
         failure_order: list[str],
     ) -> None:
         """Merge a worker queue payload + container telemetry into the stored snapshot."""
-        cpu_pct, ram_mb = self._safe_read_telemetry(handle.telemetry_fn)
+        if handle.telemetry_thread is not None:
+            with self._lock:
+                cached = handle.latest_telemetry
+                new_rss = list(handle.pending_rss_samples)
+                handle.pending_rss_samples.clear()
+            cpu_pct, ram_mb = cached if cached is not None else (0.0, 0.0)
+            if new_rss:
+                handle.rss_samples.extend(new_rss)
+                if len(handle.rss_samples) > MAX_RSS_SAMPLES:
+                    del handle.rss_samples[: len(handle.rss_samples) - MAX_RSS_SAMPLES]
+                rss_stats = compute_rss_leak_slope(
+                    handle.rss_samples,
+                    warmup_s=handle.soak_warmup_s,
+                    ram_cap_mb=handle.ram_cap_mb,
+                )
+                handle.last_rss_stats = rss_stats
+            else:
+                rss_stats = handle.last_rss_stats
+        else:
+            cpu_pct, ram_mb = self._safe_read_telemetry(handle.telemetry_fn)
+
+            if ram_mb > 0.0:
+                raw_elapsed = msg.get("elapsed_s")
+                if (
+                    isinstance(raw_elapsed, (int, float))
+                    and not isinstance(raw_elapsed, bool)
+                    and raw_elapsed >= 0.0
+                ):
+                    elapsed_s = float(raw_elapsed)
+                else:
+                    elapsed_s = max(0.0, time.monotonic() - handle.start_monotonic)
+                handle.rss_samples.append((elapsed_s, ram_mb))
+                if len(handle.rss_samples) > MAX_RSS_SAMPLES:
+                    del handle.rss_samples[: len(handle.rss_samples) - MAX_RSS_SAMPLES]
+                rss_stats = compute_rss_leak_slope(
+                    handle.rss_samples,
+                    warmup_s=handle.soak_warmup_s,
+                    ram_cap_mb=handle.ram_cap_mb,
+                )
+                handle.last_rss_stats = rss_stats
+            else:
+                rss_stats = handle.last_rss_stats
 
         raw_point = msg.get("series_point")
         if isinstance(raw_point, dict):
@@ -271,6 +347,10 @@ class LoadTestManager:
             cpu_pct=cpu_pct,
             ram_mb=ram_mb,
             worker_starvation=starved,
+            rss_slope_mb_per_min=float(rss_stats["rss_slope_mb_per_min"]),
+            rss_r_squared=float(rss_stats["rss_r_squared"]),
+            rss_eta_oom_s=rss_stats["rss_eta_oom_s"],
+            memory_leak_suspected=bool(rss_stats["memory_leak_suspected"]),
             series=[dict(pt) for pt in series],
             failures=ordered_failures,
         )
@@ -296,6 +376,10 @@ class LoadTestManager:
                 "breakpoint_reason": str(msg.get("breakpoint_reason") or ""),
                 "auto_stopped": bool(msg.get("auto_stopped", False)),
                 "auto_stop_reason": str(msg.get("auto_stop_reason") or ""),
+                "rss_slope_mb_per_min": snapshot.rss_slope_mb_per_min,
+                "rss_r_squared": snapshot.rss_r_squared,
+                "rss_eta_oom_s": snapshot.rss_eta_oom_s,
+                "memory_leak_suspected": snapshot.memory_leak_suspected,
             }
 
     def _consume_queue(self, handle: _RunHandle) -> None:
@@ -349,6 +433,7 @@ class LoadTestManager:
                         saw_final = True
                         break
         finally:
+            handle.stop_telemetry.set()
             standby = handle.standby_worker
             if standby is not None:
                 return_to_idle = False
@@ -516,7 +601,16 @@ class LoadTestManager:
             temp_ca_path=owned_ca,
             run_token=run_token,
             standby_worker=standby,
+            soak_warmup_s=float(config.soak_warmup_s),
+            start_monotonic=time.monotonic(),
         )
+        if telemetry_fn is not None:
+            handle.telemetry_thread = threading.Thread(
+                target=self._run_telemetry_poller,
+                args=(handle,),
+                name=f"localprod-load-telemetry-{slug}",
+                daemon=True,
+            )
         handle.consumer_thread = threading.Thread(
             target=self._consume_queue,
             args=(handle,),
@@ -539,8 +633,14 @@ class LoadTestManager:
                 "breakpoint_reason": "",
                 "auto_stopped": False,
                 "auto_stop_reason": "",
+                "rss_slope_mb_per_min": 0.0,
+                "rss_r_squared": 0.0,
+                "rss_eta_oom_s": None,
+                "memory_leak_suspected": False,
             }
 
+        if handle.telemetry_thread is not None:
+            handle.telemetry_thread.start()
         if standby is not None:
             standby.job_queue.put((run_token, payload))
         else:
@@ -564,6 +664,7 @@ class LoadTestManager:
                 handle.aborted_by_manager = True
 
         if handle is not None:
+            handle.stop_telemetry.set()
             with contextlib.suppress(Exception):
                 handle.abort_event.set()
 

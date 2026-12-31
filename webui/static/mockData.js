@@ -499,6 +499,7 @@
       "step_interval_s": 15,
       "p95_threshold_ms": 500.0,
       "error_rate_threshold_pct": 2.0,
+      "soak_warmup_s": 5.0,
       "personas": [
         {
           "id": "persona-readers",
@@ -527,6 +528,10 @@
       "cpu_pct": 34.8,
       "ram_mb": 1412.0,
       "worker_starvation": true,
+      "rss_slope_mb_per_min": 18.4,
+      "rss_r_squared": 0.94,
+      "rss_eta_oom_s": 2070.0,
+      "memory_leak_suspected": true,
       "series": [
         { "t": "00:10", "p50": 32, "p95": 88, "p99": 140, "rps": 54, "cpu": 21, "ram": 1120 },
         { "t": "00:20", "p50": 41, "p95": 165, "p99": 280, "rps": 98, "cpu": 29, "ram": 1245 },

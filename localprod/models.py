@@ -224,6 +224,11 @@ class LoadTestConfig(LocalProdModel):
         le=100.0,
         description="Breakpoint error rate threshold percentage.",
     )
+    soak_warmup_s: float = Field(
+        default=5.0,
+        ge=0.0,
+        description="Seconds excluded from RSS leak regression warmup.",
+    )
     personas: list[PersonaConfig] = Field(default_factory=list, description="Active traffic mix.")
 
 
@@ -266,6 +271,25 @@ class LoadTestSnapshot(LocalProdModel):
     worker_starvation: bool = Field(
         default=False,
         description="True when deterministic worker starvation heuristic trips.",
+    )
+    rss_slope_mb_per_min: float = Field(
+        default=0.0,
+        description="Post-warmup RSS linear slope in MB/min.",
+    )
+    rss_r_squared: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Goodness of fit R^2 for RSS slope.",
+    )
+    rss_eta_oom_s: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Projected seconds until container hits ram_cap_mb (OOM 137).",
+    )
+    memory_leak_suspected: bool = Field(
+        default=False,
+        description="True when sustained post-warmup RSS leak exceeds thresholds.",
     )
     series: list[dict[str, Any]] = Field(
         default_factory=list,
