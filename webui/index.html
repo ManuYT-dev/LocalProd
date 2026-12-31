@@ -2242,6 +2242,8 @@
                     <option value="memray">memray (Memory / Leak Profiler)</option>
                     <option value="pprof-cpu">pprof-cpu (Go CPU Profile)</option>
                     <option value="pprof-heap">pprof-heap (Go Heap Profile)</option>
+                    <option value="node-cpu">node-cpu (Node.js V8 CPU)</option>
+                    <option value="node-heap">node-heap (Node.js V8 Heap)</option>
                   </select>
                   <div class="flex items-center gap-1.5">
                     <label for="input-profiler-duration" class="text-[11px] text-slate-500 dark:text-slate-400">Duration (s)</label>
@@ -2268,11 +2270,11 @@
                   id="profiler-todo-badge"
                   class="rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 py-1 font-mono text-[10px] text-amber-800 dark:text-[#F59E0B]"
                 >
-                  TODO: Node --cpu-prof, Rust/Java/Ruby profilers planned
+                  TODO: Rust, Java, and Ruby profilers planned
                 </span>
               </div>
               <p class="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-                Uses non-privileged <span class="font-mono">py-spy</span> sidecar (<span class="font-mono">cap_add: SYS_PTRACE</span>, zero <span class="font-mono">--privileged</span>), opt-in <span class="font-mono">memray run</span>, or internal Go <span class="font-mono">net/http/pprof</span> (<span class="font-mono">LOCALPROD_ENABLE_PPROF=1</span>).
+                Uses non-privileged <span class="font-mono">py-spy</span> sidecar (<span class="font-mono">cap_add: SYS_PTRACE</span>, zero <span class="font-mono">--privileged</span>), opt-in <span class="font-mono">memray run</span>, internal Go <span class="font-mono">net/http/pprof</span> (<span class="font-mono">LOCALPROD_ENABLE_PPROF=1</span>), or Node.js V8 <span class="font-mono">--cpu-prof</span>/<span class="font-mono">--heap-prof</span> Compose overrides.
               </p>
             </div>
 

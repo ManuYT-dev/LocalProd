@@ -26,6 +26,7 @@ pytestmark = pytest.mark.docker
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 MINIMAL_APP_DIR = REPO_ROOT / "tests" / "fixtures" / "minimal_app"
 GO_EXAMPLE_DIR = REPO_ROOT / "examples" / "go"
+NODE_EXAMPLE_DIR = REPO_ROOT / "examples" / "node"
 
 
 def _pick_ephemeral_port(preferred: int) -> int:
@@ -358,6 +359,155 @@ def test_live_go_pprof_cpu_and_heap_profile(tmp_path: Path) -> None:
         )
         assert heap_profile.status == "completed"
         assert heap_profile.tool == "pprof-heap"
+        assert heap_profile.total_samples > 0
+        assert len(heap_profile.hotspots) > 0
+        assert "<svg" in heap_profile.flamegraph_svg
+        assert "<script" not in heap_profile.flamegraph_svg.lower()
+    finally:
+        stop_load.set()
+        for t in load_threads:
+            t.join(timeout=3.0)
+        try:
+            docker_manager.down(
+                compose_project,
+                runtime_dir=runtime_dir,
+                remove_volumes=True,
+                remove_orphans=True,
+            )
+        finally:
+            _run_docker_check(["volume", "rm", "-f", pki_volume], timeout_s=10.0)
+
+    rem_containers = _run_docker_check(
+        ["ps", "-a", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_containers.stdout.strip() == ""
+    rem_networks = _run_docker_check(
+        ["network", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_networks.stdout.strip() == ""
+    rem_volumes = _run_docker_check(
+        ["volume", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "-q"]
+    )
+    assert rem_volumes.stdout.strip() == ""
+    rem_pki = _run_docker_check(["volume", "ls", "--filter", f"name=^{pki_volume}$", "-q"])
+    assert rem_pki.stdout.strip() == ""
+
+
+def test_live_node_cpu_and_heap_profile(tmp_path: Path) -> None:
+    """Capture live Node.js `node-cpu` and `node-heap` V8 profiles against `examples/node`."""
+    short_id = secrets.token_hex(4)
+    compose_project = f"localprod_test_{short_id}"
+    pki_volume = f"localprod_test_pki_{short_id}"
+    http_port = _pick_ephemeral_port(18080)
+    https_port = _pick_ephemeral_port(18443)
+    if https_port == http_port:
+        https_port = _pick_ephemeral_port(0)
+
+    home_dir = tmp_path / "localprod_home"
+    runtime_dir = tmp_path / "runtime"
+    ca_cert_path = tmp_path / "root.crt"
+    app_dir = tmp_path / "node_app"
+    shutil.copytree(
+        NODE_EXAMPLE_DIR,
+        app_dir,
+        ignore=shutil.ignore_patterns(".localprod", "node_modules"),
+    )
+
+    store = ProjectStore(localprod_home=home_dir)
+    project = ProjectConfig(
+        slug=f"nodeprof-{short_id}",
+        name="Node V8 Profiler Integration Target",
+        domain="test-nodeprof.internal",
+        mode="managed",
+        path=str(app_dir),
+        framework="node",
+        packager="npm",
+        app_port=3000,
+        custom_dockerfile=True,
+        use_custom_dockerfile=True,
+        start_cmd="",
+        resources=ResourceLimits(preset="tiny", cpus=0.5, memory_mb=512, swap_lock=True),
+        profiles=[],
+    )
+    store.save_project(project)
+    store.trust_workspace(app_dir)
+    trusted_project = store.get_project(project.slug)
+
+    docker_manager = DockerManager(
+        localprod_home=home_dir,
+        project_store=store,
+        probe_cgroup_throttling=False,
+    )
+    profiler = ProfilerManager()
+    stop_load = threading.Event()
+    load_threads: list[threading.Thread] = []
+
+    def _work_loop() -> None:
+        url = f"https://{trusted_project.domain}:{https_port}/work?iterations=3000"
+        with build_loopback_client(
+            trusted_project.domain,
+            http_port=http_port,
+            https_port=https_port,
+            ca_cert_path=ca_cert_path,
+            timeout=10.0,
+        ) as client:
+            while not stop_load.is_set():
+                try:
+                    client.get(url)
+                except (httpx.HTTPError, ssl.SSLError, OSError):
+                    time.sleep(0.05)
+
+    try:
+        docker_manager.up(
+            trusted_project,
+            project_dir=app_dir,
+            runtime_dir=runtime_dir,
+            http_port=http_port,
+            https_port=https_port,
+            compose_project=compose_project,
+            build=True,
+            pki_volume=pki_volume,
+            bind_host="127.0.0.1",
+        )
+        _wait_and_extract_root_ca(
+            compose_project,
+            pki_volume=pki_volume,
+            out_path=ca_cert_path,
+        )
+        _wait_for_stack_ready(trusted_project.domain, http_port, https_port, ca_cert_path)
+
+        for idx in range(2):
+            t = threading.Thread(target=_work_loop, name=f"node-work-{idx}", daemon=True)
+            t.start()
+            load_threads.append(t)
+
+        cpu_profile = profiler.capture(
+            docker_manager,
+            trusted_project,
+            tool="node-cpu",
+            duration_s=5,
+            compose_project=compose_project,
+            runtime_dir=runtime_dir,
+        )
+        assert cpu_profile.status == "completed"
+        assert cpu_profile.tool == "node-cpu"
+        assert cpu_profile.total_samples > 0
+        assert len(cpu_profile.hotspots) > 0
+        assert "<svg" in cpu_profile.flamegraph_svg
+        assert "<script" not in cpu_profile.flamegraph_svg.lower()
+
+        _wait_for_stack_ready(trusted_project.domain, http_port, https_port, ca_cert_path)
+
+        heap_profile = profiler.capture(
+            docker_manager,
+            trusted_project,
+            tool="node-heap",
+            duration_s=5,
+            compose_project=compose_project,
+            runtime_dir=runtime_dir,
+        )
+        assert heap_profile.status == "completed"
+        assert heap_profile.tool == "node-heap"
         assert heap_profile.total_samples > 0
         assert len(heap_profile.hotspots) > 0
         assert "<svg" in heap_profile.flamegraph_svg

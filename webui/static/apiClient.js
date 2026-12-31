@@ -596,14 +596,21 @@
     }
 
     /**
-     * Trigger a Python (`py-spy`/`memray`) or Go (`pprof-cpu`/`pprof-heap`) profile run.
+     * Trigger a Python (`py-spy`/`memray`), Go (`pprof`), or Node.js V8 profile run.
      * @param {string} slug
-     * @param {"py-spy"|"memray"|"pprof-cpu"|"pprof-heap"} [tool="py-spy"]
+     * @param {"py-spy"|"memray"|"pprof-cpu"|"pprof-heap"|"node-cpu"|"node-heap"} [tool="py-spy"]
      * @param {number} [durationS=20]
      * @returns {Promise<object>}
      */
     async startProfile(slug, tool, durationS) {
-      const validTools = ["py-spy", "memray", "pprof-cpu", "pprof-heap"];
+      const validTools = [
+        "py-spy",
+        "memray",
+        "pprof-cpu",
+        "pprof-heap",
+        "node-cpu",
+        "node-heap",
+      ];
       const selectedTool = validTools.includes(tool) ? tool : "py-spy";
       const parsedDuration = Math.max(5, Math.min(120, Number.parseInt(String(durationS || 20), 10) || 20));
       return this._request(
@@ -617,7 +624,12 @@
           state.profile.tool = selectedTool;
           state.profile.duration_s = parsedDuration;
           state.profile.status = "completed";
-          const multiplier = (selectedTool === "memray" || selectedTool === "pprof-heap") ? 72 : 99;
+          const multiplier =
+            selectedTool === "memray" ||
+            selectedTool === "pprof-heap" ||
+            selectedTool === "node-heap"
+              ? 72
+              : 99;
           state.profile.total_samples = Math.max(400, parsedDuration * multiplier);
           return {
             slug: slug,

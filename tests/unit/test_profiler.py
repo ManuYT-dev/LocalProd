@@ -28,6 +28,13 @@ from localprod.profiler.memray_runner import (
     parse_memray_stats_json,
     write_memray_override,
 )
+from localprod.profiler.node_profiler import (
+    NODE_PROFILES_DIR,
+    build_node_prof_override_dict,
+    parse_v8_cpuprofile_json,
+    parse_v8_heapprofile_json,
+    write_node_prof_override,
+)
 from localprod.profiler.pprof_parser import (
     build_pprof_override_dict,
     parse_pprof_protobuf,
@@ -196,18 +203,21 @@ def test_speedscope_and_memray_parsers_and_csp_safe_svg() -> None:
 
 
 def test_profiler_rejects_non_python_with_todo_and_attach_mode(tmp_path: Path) -> None:
-    """Validate Python/Go runtime-tool matrix, explicit TODOs for Node/Rust/Java/Ruby, & Attach."""
+    """Validate Python/Go/Node runtime-tool matrix, TODOs for Rust/Java/Ruby, & Attach Mode."""
     manager = ProfilerManager()
 
-    # Python accepts py-spy/memray and rejects pprof-cpu/pprof-heap.
+    # Python accepts py-spy/memray and rejects Go/Node tools.
     py_proj = _sample_project(tmp_path, framework="wagtail")
     manager._validate_target(py_proj, tool="py-spy")
     manager._validate_target(py_proj, tool="memray")
     for go_tool in ("pprof-cpu", "pprof-heap"):
         with pytest.raises(ProfilerUnsupportedRuntimeError, match="Go runtime"):
             manager._validate_target(py_proj, tool=go_tool)  # type: ignore[arg-type]
+    for node_tool in ("node-cpu", "node-heap"):
+        with pytest.raises(ProfilerUnsupportedRuntimeError, match="Node.js runtime"):
+            manager._validate_target(py_proj, tool=node_tool)  # type: ignore[arg-type]
 
-    # Go accepts pprof-cpu/pprof-heap and rejects py-spy/memray.
+    # Go accepts pprof-cpu/pprof-heap and rejects Python/Node tools.
     for go_fw in ("go", "golang"):
         go_proj = _sample_project(tmp_path, framework=go_fw)
         manager._validate_target(go_proj, tool="pprof-cpu")
@@ -215,13 +225,30 @@ def test_profiler_rejects_non_python_with_todo_and_attach_mode(tmp_path: Path) -
         for py_tool in ("py-spy", "memray"):
             with pytest.raises(ProfilerUnsupportedRuntimeError, match="Python runtime"):
                 manager._validate_target(go_proj, tool=py_tool)  # type: ignore[arg-type]
+        for node_tool in ("node-cpu", "node-heap"):
+            with pytest.raises(ProfilerUnsupportedRuntimeError, match="Node.js runtime"):
+                manager._validate_target(go_proj, tool=node_tool)  # type: ignore[arg-type]
 
-    # Node/Rust/Java/Ruby raise ProfilerUnsupportedRuntimeError with explicit TODO.
-    for fw in ("node", "express", "nextjs", "rust", "java", "ruby"):
+    # Node.js accepts node-cpu/node-heap and rejects Python/Go tools.
+    for node_fw in ("node", "express", "nextjs"):
+        node_proj = _sample_project(tmp_path, framework=node_fw)
+        manager._validate_target(node_proj, tool="node-cpu")
+        manager._validate_target(node_proj, tool="node-heap")
+        for py_tool in ("py-spy", "memray"):
+            with pytest.raises(ProfilerUnsupportedRuntimeError, match="Python runtime"):
+                manager._validate_target(node_proj, tool=py_tool)  # type: ignore[arg-type]
+        for go_tool in ("pprof-cpu", "pprof-heap"):
+            with pytest.raises(ProfilerUnsupportedRuntimeError, match="Go runtime"):
+                manager._validate_target(node_proj, tool=go_tool)  # type: ignore[arg-type]
+
+    # Rust/Java/Ruby raise ProfilerUnsupportedRuntimeError with explicit TODO.
+    for fw in ("rust", "java", "ruby"):
         with pytest.raises(ProfilerUnsupportedRuntimeError, match="TODO"):
             manager._validate_target(_sample_project(tmp_path, framework=fw), tool="py-spy")
         with pytest.raises(ProfilerUnsupportedRuntimeError, match="TODO"):
             manager._validate_target(_sample_project(tmp_path, framework=fw), tool="pprof-cpu")
+        with pytest.raises(ProfilerUnsupportedRuntimeError, match="TODO"):
+            manager._validate_target(_sample_project(tmp_path, framework=fw), tool="node-cpu")
 
     # Attach Mode is always rejected cleanly.
     with pytest.raises(ProfilerUnsupportedRuntimeError, match="Managed Mode"):
@@ -230,6 +257,11 @@ def test_profiler_rejects_non_python_with_todo_and_attach_mode(tmp_path: Path) -
         manager._validate_target(
             _sample_project(tmp_path, framework="go", mode="attach"),
             tool="pprof-cpu",
+        )
+    with pytest.raises(ProfilerUnsupportedRuntimeError, match="Managed Mode"):
+        manager._validate_target(
+            _sample_project(tmp_path, framework="node", mode="attach"),
+            tool="node-cpu",
         )
 
 
@@ -500,3 +532,247 @@ def test_profiler_api_routes_auth_and_capture(tmp_path: Path) -> None:
         )
         assert pprof_resp.status_code == 200
         assert pprof_resp.json()["profile"]["tool"] == "pprof-cpu"
+
+        node_cpu_resp = client.post(
+            "/api/projects/prof-app/profile",
+            json={"tool": "node-cpu", "duration_s": 10},
+            headers=headers,
+            cookies=cookies,
+        )
+        assert node_cpu_resp.status_code == 200
+        assert node_cpu_resp.json()["profile"]["tool"] == "node-cpu"
+
+        node_heap_resp = client.post(
+            "/api/projects/prof-app/profile",
+            json={"tool": "node-heap", "duration_s": 10},
+            headers=headers,
+            cookies=cookies,
+        )
+        assert node_heap_resp.status_code == 200
+        assert node_heap_resp.json()["profile"]["tool"] == "node-heap"
+
+
+def test_v8_cpuprofile_parser_excludes_idle_and_avoids_recursive_double_count() -> None:
+    """Parse V8 `.cpuprofile` JSON with (root)/(idle) filtering, 1-based lines, and recursion."""
+    cpuprofile = {
+        "nodes": [
+            {
+                "id": 1,
+                "callFrame": {"functionName": "(root)", "url": "", "lineNumber": -1},
+                "hitCount": 0,
+                "children": [2, 3],
+            },
+            {
+                "id": 2,
+                "callFrame": {"functionName": "(idle)", "url": "", "lineNumber": -1},
+                "hitCount": 80,
+                "children": [],
+            },
+            {
+                "id": 3,
+                "callFrame": {
+                    "functionName": "handleRequest",
+                    "url": "file:///app/server.js",
+                    "lineNumber": 41,
+                },
+                "hitCount": 5,
+                "children": [4],
+            },
+            {
+                "id": 4,
+                "callFrame": {
+                    "functionName": "computeNodeWork",
+                    "url": "file:///app/server.js",
+                    "lineNumber": 19,
+                },
+                "hitCount": 10,
+                "children": [5],
+            },
+            {
+                "id": 5,
+                "callFrame": {
+                    "functionName": "computeNodeWork",
+                    "url": "file:///app/server.js",
+                    "lineNumber": 19,
+                },
+                "hitCount": 5,
+                "children": [],
+            },
+        ]
+    }
+
+    total_samples, hotspots = parse_v8_cpuprofile_json(json.dumps(cpuprofile))
+    assert total_samples == 20
+    by_fn = {h.function: h for h in hotspots}
+    assert "(root)" not in by_fn
+    assert "(idle)" not in by_fn
+    assert hotspots[0].function == "computeNodeWork"
+    assert hotspots[0].module == "file:///app/server.js:20"
+    assert hotspots[0].self_pct == 75.0
+    assert hotspots[0].total_pct == 75.0
+    assert by_fn["handleRequest"].module == "file:///app/server.js:42"
+    assert by_fn["handleRequest"].self_pct == 25.0
+    assert by_fn["handleRequest"].total_pct == 100.0
+
+    # Including idle counts all 100 samples and exposes `(idle)` with `<native>`.
+    total_with_idle, idle_hotspots = parse_v8_cpuprofile_json(cpuprofile, include_idle=True)
+    assert total_with_idle == 100
+    assert idle_hotspots[0].function == "(idle)"
+    assert idle_hotspots[0].module == "<native>"
+    assert idle_hotspots[0].self_pct == 80.0
+
+    # Fallback to `samples[]` when `hitCount` is absent.
+    samples_only = {
+        "nodes": [
+            {
+                "id": 1,
+                "callFrame": {"functionName": "(root)", "url": "", "lineNumber": -1},
+                "children": [2],
+            },
+            {
+                "id": 2,
+                "callFrame": {"functionName": "", "url": "/app/worker.js", "lineNumber": 0},
+                "children": [],
+            },
+        ],
+        "samples": [2, 2, 2, 2],
+    }
+    fb_total, fb_spots = parse_v8_cpuprofile_json(samples_only)
+    assert fb_total == 4
+    assert fb_spots[0].function == "<anonymous>"
+    assert fb_spots[0].module == "/app/worker.js:1"
+    assert fb_spots[0].self_pct == 100.0
+
+    svg_cpu = render_flamegraph_svg(hotspots, tool="node-cpu", total_samples=total_samples)
+    assert "root (Node.js V8 CPU" in svg_cpu
+    assert "<script" not in svg_cpu.lower()
+    assert not re.search(r"https?://", svg_cpu, re.IGNORECASE)
+
+
+def test_v8_heapprofile_parser_nested_and_recursive() -> None:
+    """Parse V8 `.heapprofile` call tree without double-counting recursive ancestors."""
+    heapprofile = {
+        "head": {
+            "id": 1,
+            "callFrame": {"functionName": "(root)", "url": "", "lineNumber": -1},
+            "selfSize": 0,
+            "children": [
+                {
+                    "id": 2,
+                    "callFrame": {
+                        "functionName": "handleRequest",
+                        "url": "/app/server.js",
+                        "lineNumber": 50,
+                    },
+                    "selfSize": 1000,
+                    "children": [
+                        {
+                            "id": 3,
+                            "callFrame": {
+                                "functionName": "computeNodeWork",
+                                "url": "/app/server.js",
+                                "lineNumber": 24,
+                            },
+                            "selfSize": 2000,
+                            "children": [
+                                {
+                                    "id": 4,
+                                    "callFrame": {
+                                        "functionName": "computeNodeWork",
+                                        "url": "/app/server.js",
+                                        "lineNumber": 24,
+                                    },
+                                    "selfSize": 3000,
+                                    "children": [],
+                                }
+                            ],
+                        },
+                        {
+                            "id": 5,
+                            "callFrame": {"functionName": "", "url": "", "lineNumber": -1},
+                            "selfSize": 4000,
+                            "children": [],
+                        },
+                    ],
+                }
+            ],
+        }
+    }
+
+    total_bytes, hotspots = parse_v8_heapprofile_json(json.dumps(heapprofile))
+    assert total_bytes == 10000
+    by_fn = {h.function: h for h in hotspots}
+    assert "(root)" not in by_fn
+    assert hotspots[0].function == "computeNodeWork"
+    assert hotspots[0].module == "/app/server.js:25"
+    assert hotspots[0].self_pct == 50.0
+    assert hotspots[0].total_pct == 50.0
+    assert by_fn["handleRequest"].module == "/app/server.js:51"
+    assert by_fn["handleRequest"].self_pct == 10.0
+    assert by_fn["handleRequest"].total_pct == 100.0
+    assert by_fn["<anonymous>"].module == "<native>"
+    assert by_fn["<anonymous>"].self_pct == 40.0
+
+    svg_heap = render_flamegraph_svg(hotspots, tool="node-heap", total_samples=total_bytes)
+    assert "root (Node.js V8 heap" in svg_heap
+    assert "<script" not in svg_heap.lower()
+    assert not re.search(r"https?://", svg_heap, re.IGNORECASE)
+
+
+def test_v8_profile_parsers_handle_malformed_and_empty_inputs() -> None:
+    """Malformed JSON or missing root structures raise `ValueError`; empty trees return empty."""
+    for bad in ("", "not-json{", "[]", json.dumps({"wrong": 1})):
+        with pytest.raises(ValueError):
+            parse_v8_cpuprofile_json(bad)
+        with pytest.raises(ValueError):
+            parse_v8_heapprofile_json(bad)
+
+    assert parse_v8_cpuprofile_json({"nodes": []}) == (0, [])
+    assert parse_v8_heapprofile_json(
+        {"head": {"callFrame": {"functionName": "(root)"}, "selfSize": 0, "children": []}}
+    ) == (0, [])
+
+
+def test_docker_compose_config_validates_node_prof_override(tmp_path: Path) -> None:
+    """`docker-compose.node-prof.yml` merges cleanly, uses LF endings, and runs `exec`."""
+    runtime_dir = tmp_path / "runtime"
+    project = _sample_project(tmp_path, framework="node")
+    project.start_cmd = ""
+    written = write_runtime_configs(project, runtime_dir, project_dir=tmp_path)
+
+    with pytest.raises(ValueError):
+        build_node_prof_override_dict(project, tool="node-cpu", profile_id="../bad")
+
+    base_cmd = _compose_cmd()
+    for tool_name, expected_flag, expected_ext in (
+        ("node-cpu", "--cpu-prof", ".cpuprofile"),
+        ("node-heap", "--heap-prof", ".heapprofile"),
+    ):
+        override_path = write_node_prof_override(
+            runtime_dir,
+            project,
+            tool=tool_name,  # type: ignore[arg-type]
+            profile_id="node-check-01",
+        )
+        raw_bytes = override_path.read_bytes()
+        assert b"\r\n" not in raw_bytes
+
+        res = subprocess.run(
+            [*base_cmd, "-f", str(written["compose"]), "-f", str(override_path), "config"],
+            capture_output=True,
+            text=True,
+            shell=False,
+            timeout=15.0,
+            check=False,
+        )
+        assert res.returncode == 0, f"compose config failed for {tool_name}:\n{res.stderr}"
+        parsed = yaml.safe_load(res.stdout)
+        merged_app = parsed["services"]["app"]
+        node_opts = merged_app["environment"]["NODE_OPTIONS"]
+        assert expected_flag in node_opts
+        assert f"{expected_flag}-dir={NODE_PROFILES_DIR}" in node_opts
+        assert f"{expected_flag}-name=node-check-01{expected_ext}" in node_opts
+        cmd_str = " ".join(merged_app["command"])
+        assert f"mkdir -p {NODE_PROFILES_DIR}" in cmd_str
+        assert "exec node server.js" in cmd_str
+        assert not merged_app.get("ports")

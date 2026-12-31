@@ -706,6 +706,16 @@ def test_load_abort_profiler_history_and_tutorials(ui_page: Page) -> None:
     expect(ui_page.locator("#flamegraph-panel")).to_contain_text("pprof-heap")
     expect(ui_page.locator("#flamegraph-panel")).to_contain_text("root (Go pprof heap)")
 
+    ui_page.locator("#select-profiler-tool").select_option("node-cpu")
+    ui_page.locator("#btn-capture-profile").click()
+    expect(ui_page.locator("#flamegraph-panel")).to_contain_text("node-cpu")
+    expect(ui_page.locator("#flamegraph-panel")).to_contain_text("root (Node.js V8 CPU)")
+
+    ui_page.locator("#select-profiler-tool").select_option("node-heap")
+    ui_page.locator("#btn-capture-profile").click()
+    expect(ui_page.locator("#flamegraph-panel")).to_contain_text("node-heap")
+    expect(ui_page.locator("#flamegraph-panel")).to_contain_text("root (Node.js V8 heap)")
+
     # 3. Run History: Switch Run A / Run B and verify diff table updates.
     ui_page.locator('[data-nav-tab="history"]').click()
     expect(ui_page.locator("#view-history")).to_be_visible()

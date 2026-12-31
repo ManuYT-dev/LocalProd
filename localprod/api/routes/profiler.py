@@ -1,4 +1,4 @@
-"""FastAPI routes for Python (`py-spy`/`memray`) and Go (`pprof-cpu`/`pprof-heap`) profiling."""
+"""FastAPI routes for Python, Go (`pprof`), and Node.js V8 profiling."""
 
 from __future__ import annotations
 
@@ -27,7 +27,14 @@ router = APIRouter(prefix="/api/projects", tags=["profiler"])
 class ProfileRequest(LocalProdModel):
     """Request body for `POST /api/projects/{slug}/profile`."""
 
-    tool: Literal["py-spy", "memray", "pprof-cpu", "pprof-heap"] = "py-spy"
+    tool: Literal[
+        "py-spy",
+        "memray",
+        "pprof-cpu",
+        "pprof-heap",
+        "node-cpu",
+        "node-heap",
+    ] = "py-spy"
     duration_s: int = Field(default=15, ge=1, le=120)
     include_idle: bool = False
 
@@ -121,6 +128,14 @@ async def start_project_profile(
                 profile.id,
                 "speedscope.json",
                 str(arts["speedscope_json"]),
+            )
+        if arts and arts.get("node_profile_json"):
+            node_ext = "cpuprofile" if profile.tool == "node-cpu" else "heapprofile"
+            history_store.save_artifact(
+                valid_slug,
+                profile.id,
+                node_ext,
+                str(arts["node_profile_json"]),
             )
 
     return ProfileResponse(slug=valid_slug, profile=profile)

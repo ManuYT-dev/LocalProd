@@ -31,8 +31,8 @@
       body: "Replay recorded persona flows with isolated cookie jars and CSRF tokens in a dedicated worker process. Use the rose Abort kill-switch in the top bar at any time to stop traffic immediately.",
     },
     profiler: {
-      title: "Spark-Style CPU & Heap Profiler (Python & Go)",
-      body: "Capture 15-30s Python CPU flamegraphs with the non-privileged py-spy sidecar, inspect Python allocations via memray, or profile Go apps with opt-in internal net/http/pprof CPU & heap captures.",
+      title: "Spark-Style CPU & Heap Profiler (Python, Go & Node.js)",
+      body: "Capture 15-30s Python CPU flamegraphs with the non-privileged py-spy sidecar, inspect Python allocations via memray, profile Go apps with opt-in internal net/http/pprof, or capture Node.js V8 --cpu-prof/--heap-prof hotspots.",
     },
     history: {
       title: "Run History & Diffing",
@@ -1172,7 +1172,13 @@
             const fw = this.activeProject
               ? String(this.activeProject.framework || "").trim().toLowerCase()
               : "";
-            this.profilerTool = (fw === "go" || fw === "golang") ? "pprof-cpu" : "py-spy";
+            if (fw === "go" || fw === "golang") {
+              this.profilerTool = "pprof-cpu";
+            } else if (fw === "node" || fw === "express" || fw === "nextjs") {
+              this.profilerTool = "node-cpu";
+            } else {
+              this.profilerTool = "py-spy";
+            }
           }
           if (histRes.status === "fulfilled" && histRes.value && Array.isArray(histRes.value.history)) {
             this.history = histRes.value.history;
@@ -3364,17 +3370,24 @@
           return "border-slate-300 bg-slate-100 text-slate-700 dark:border-[#1E293B] dark:bg-[#0B0F17] dark:text-slate-300";
         },
 
-        // ---- View 5: Spark-Style Profiler (py-spy / memray / Go pprof) ----
+        // ---- View 5: Spark-Style Profiler (Python / Go pprof / Node.js V8) ----
 
         /**
-         * Trigger a Python (`py-spy`/`memray`) or Go (`pprof-cpu`/`pprof-heap`) profile capture.
-         * @param {"py-spy"|"memray"|"pprof-cpu"|"pprof-heap"} [overrideTool]
+         * Trigger a Python, Go (`pprof`), or Node.js V8 profile capture.
+         * @param {"py-spy"|"memray"|"pprof-cpu"|"pprof-heap"|"node-cpu"|"node-heap"} [overrideTool]
          */
         async captureProfile(overrideTool) {
           if (!this.activeProjectSlug) {
             return;
           }
-          const validTools = ["py-spy", "memray", "pprof-cpu", "pprof-heap"];
+          const validTools = [
+            "py-spy",
+            "memray",
+            "pprof-cpu",
+            "pprof-heap",
+            "node-cpu",
+            "node-heap",
+          ];
           const tool = validTools.includes(overrideTool)
             ? overrideTool
             : (validTools.includes(this.profilerTool) ? this.profilerTool : "py-spy");
@@ -3398,7 +3411,7 @@
             this.activeTab = "profiler";
             this.showToast(
               "Captured " + tool + " profile (" + duration + "s, " + (this.profile ? this.profile.total_samples : 0) + " samples).",
-              (tool === "memray" || tool === "pprof-heap") ? "amber" : "cyan"
+              (tool === "memray" || tool === "pprof-heap" || tool === "node-heap") ? "amber" : "cyan"
             );
           } catch (err) {
             this.showToast(err instanceof Error ? err.message : String(err), "rose");
@@ -3431,6 +3444,10 @@
             rootLabel = "root (Go pprof CPU)";
           } else if (toolName === "pprof-heap") {
             rootLabel = "root (Go pprof heap)";
+          } else if (toolName === "node-cpu") {
+            rootLabel = "root (Node.js V8 CPU)";
+          } else if (toolName === "node-heap") {
+            rootLabel = "root (Node.js V8 heap)";
           }
           const rows = [
             [
@@ -3677,7 +3694,13 @@
           this.settingsCustomUploadMb = Number(proj.max_upload_mb || 10);
           if (!this.profile) {
             const fw = String(proj.framework || "").trim().toLowerCase();
-            this.profilerTool = (fw === "go" || fw === "golang") ? "pprof-cpu" : "py-spy";
+            if (fw === "go" || fw === "golang") {
+              this.profilerTool = "pprof-cpu";
+            } else if (fw === "node" || fw === "express" || fw === "nextjs") {
+              this.profilerTool = "node-cpu";
+            } else {
+              this.profilerTool = "py-spy";
+            }
           }
         },
 

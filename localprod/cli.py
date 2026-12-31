@@ -515,23 +515,28 @@ def profile(
     tool: str = typer.Option(
         "py-spy",
         "--tool",
-        help="py-spy, memray, pprof-cpu, or pprof-heap",
+        help="py-spy, memray, pprof-cpu, pprof-heap, node-cpu, or node-heap",
     ),
     duration: int = typer.Option(15, "--duration", min=1, max=120),
 ) -> None:
-    """Capture a Python (`py-spy`/`memray`) or Go (`pprof-cpu`/`pprof-heap`) profile."""
+    """Capture a Python, Go (`pprof`), or Node.js V8 CPU/heap profile."""
     console = _make_console()
-    tool_map: dict[str, Literal["py-spy", "memray", "pprof-cpu", "pprof-heap"]] = {
+    tool_map: dict[
+        str,
+        Literal["py-spy", "memray", "pprof-cpu", "pprof-heap", "node-cpu", "node-heap"],
+    ] = {
         "py-spy": "py-spy",
         "memray": "memray",
         "pprof-cpu": "pprof-cpu",
         "pprof-heap": "pprof-heap",
+        "node-cpu": "node-cpu",
+        "node-heap": "node-heap",
     }
     selected_tool = tool_map.get(tool.strip().lower())
     if selected_tool is None:
         console.print(
             "[bold red]Unsupported profiler tool.[/bold red] "
-            "Use py-spy, memray, pprof-cpu, or pprof-heap."
+            "Use py-spy, memray, pprof-cpu, pprof-heap, node-cpu, or node-heap."
         )
         raise typer.Exit(code=2)
     try:

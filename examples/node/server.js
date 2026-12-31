@@ -1,6 +1,7 @@
 "use strict";
 
 const http = require("node:http");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -22,6 +23,31 @@ function resolveMediaDir() {
 function forwardedProto(req) {
   const raw = String(req.headers["x-forwarded-proto"] || "http");
   return raw.split(",", 1)[0].trim().toLowerCase() || "http";
+}
+
+function computeNodeWork(iterations) {
+  const rounds = Math.max(100, Math.min(20000, Number.isFinite(iterations) ? iterations : 2000));
+  const allocations = [];
+  let digest = Buffer.from("localprod-node-work-seed", "utf8");
+  const hashLoops = Math.max(20, Math.floor(rounds / 10));
+  for (let i = 0; i < hashLoops; i += 1) {
+    digest = crypto.createHash("sha256").update(digest).digest();
+    if (i % 4 === 0 && allocations.length < 64) {
+      allocations.push(Buffer.alloc(16384, i & 0xff));
+    }
+  }
+  const derived = crypto.pbkdf2Sync(
+    digest,
+    "localprod-salt",
+    Math.min(rounds, 4000),
+    32,
+    "sha256"
+  );
+  return {
+    digest_prefix: derived.toString("hex").slice(0, 16),
+    rounds: rounds,
+    allocated_bytes: allocations.length * 16384,
+  };
 }
 
 function sendJson(res, statusCode, payload, extraHeaders) {
@@ -53,6 +79,12 @@ const server = http.createServer((req, res) => {
 
   if (req.method === "GET" && route === "/health") {
     return sendJson(res, 200, { status: "ok" });
+  }
+
+  if (req.method === "GET" && route === "/work") {
+    const rawIter = Number.parseInt(parsed.searchParams.get("iterations") || "2000", 10);
+    const result = computeNodeWork(rawIter);
+    return sendJson(res, 200, Object.assign({ status: "ok" }, result));
   }
 
   if (req.method === "GET" && route === "/headers") {
@@ -137,6 +169,9 @@ function shutdown(sig) {
     clearTimeout(timer);
     process.exit(0);
   });
+  if (typeof server.closeIdleConnections === "function") {
+    server.closeIdleConnections();
+  }
 }
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));

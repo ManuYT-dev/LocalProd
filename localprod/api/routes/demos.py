@@ -95,6 +95,7 @@ DEMO_CATALOG: Final[tuple[tuple[DemoAppInfo, str], ...]] = (
                 "Graceful SIGTERM",
                 "Upload 413 Cap",
                 "Toxiproxy 3G Test",
+                "V8 CPU/Heap Ready",
             ],
         ),
         "node",

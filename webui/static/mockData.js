@@ -687,7 +687,7 @@
         "description": "Trust-proxy headers, graceful SIGTERM HTTP drain, and file upload ceiling checks.",
         "port": 3000,
         "domain": "node-demo.internal",
-        "features": ["Graceful SIGTERM", "Upload 413 Cap", "Toxiproxy 3G Test"]
+        "features": ["Graceful SIGTERM", "Upload 413 Cap", "Toxiproxy 3G Test", "V8 CPU/Heap Ready"]
       },
       {
         "id": "demo-go",

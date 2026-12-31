@@ -1,4 +1,4 @@
-"""Orchestrator for Python (`py-spy`/`memray`) and Go (`pprof-cpu`/`pprof-heap`) profiling."""
+"""Orchestrator for Python (`py-spy`/`memray`), Go (`pprof`), and Node.js V8 profiling."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import binascii
 import secrets
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,6 +18,13 @@ from localprod.models import ProfileResult, ProjectConfig
 from localprod.profiler.memray_runner import (
     parse_memray_stats_json,
     write_memray_override,
+)
+from localprod.profiler.node_profiler import (
+    NODE_PROFILES_DIR,
+    node_profile_filename,
+    parse_v8_cpuprofile_json,
+    parse_v8_heapprofile_json,
+    write_node_prof_override,
 )
 from localprod.profiler.pprof_parser import (
     PPROF_INTERNAL_PORT,
@@ -38,7 +46,17 @@ SUPPORTED_PYTHON_FRAMEWORKS: frozenset[str] = frozenset(
     {"wagtail", "django", "flask", "fastapi", "python", "generic", "unknown"}
 )
 SUPPORTED_GO_FRAMEWORKS: frozenset[str] = frozenset({"go", "golang"})
+SUPPORTED_NODE_FRAMEWORKS: frozenset[str] = frozenset({"node", "express", "nextjs"})
 PPROF_HELPER_IMAGE: str = "python:3.12-slim"
+
+ProfilerTool = Literal[
+    "py-spy",
+    "memray",
+    "pprof-cpu",
+    "pprof-heap",
+    "node-cpu",
+    "node-heap",
+]
 
 
 class ProfilerError(RuntimeError):
@@ -50,7 +68,7 @@ class ProfilerUnsupportedRuntimeError(ProfilerError):
 
 
 class ProfilerManager:
-    """Runs opt-in Python (`py-spy`/`memray`) and Go (`pprof`) profiles and caches results."""
+    """Runs opt-in Python, Go (`pprof`), and Node.js V8 profiles and caches results."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -61,7 +79,7 @@ class ProfilerManager:
         self,
         project: ProjectConfig,
         *,
-        tool: Literal["py-spy", "memray", "pprof-cpu", "pprof-heap"] = "py-spy",
+        tool: ProfilerTool = "py-spy",
     ) -> None:
         """Reject Attach Mode, unsupported runtimes (explicit TODO), and tool/runtime mismatches."""
         if project.mode == "attach":
@@ -78,9 +96,32 @@ class ProfilerManager:
                     f"Tool {tool!r} requires a Go runtime; project framework is "
                     f"{project.framework!r} (use 'py-spy' or 'memray' for Python)."
                 )
+            if fw in SUPPORTED_NODE_FRAMEWORKS:
+                raise ProfilerUnsupportedRuntimeError(
+                    f"Tool {tool!r} requires a Go runtime; project framework is "
+                    f"{project.framework!r} (use 'node-cpu' or 'node-heap' for Node.js)."
+                )
             raise ProfilerUnsupportedRuntimeError(
                 f"Framework {project.framework!r} is not yet supported by LocalProd's profiler. "
-                "TODO: Node --cpu-prof, Rust, Java, and Ruby profilers are not yet implemented."
+                "TODO: Rust, Java, and Ruby profilers are not yet implemented."
+            )
+
+        if tool in {"node-cpu", "node-heap"}:
+            if fw in SUPPORTED_NODE_FRAMEWORKS:
+                return
+            if fw in SUPPORTED_PYTHON_FRAMEWORKS:
+                raise ProfilerUnsupportedRuntimeError(
+                    f"Tool {tool!r} requires a Node.js runtime; project framework is "
+                    f"{project.framework!r} (use 'py-spy' or 'memray' for Python)."
+                )
+            if fw in SUPPORTED_GO_FRAMEWORKS:
+                raise ProfilerUnsupportedRuntimeError(
+                    f"Tool {tool!r} requires a Node.js runtime; project framework is "
+                    f"{project.framework!r} (use 'pprof-cpu' or 'pprof-heap' for Go)."
+                )
+            raise ProfilerUnsupportedRuntimeError(
+                f"Framework {project.framework!r} is not yet supported by LocalProd's profiler. "
+                "TODO: Rust, Java, and Ruby profilers are not yet implemented."
             )
 
         if fw in SUPPORTED_GO_FRAMEWORKS:
@@ -88,12 +129,15 @@ class ProfilerManager:
                 f"Tool {tool!r} requires a Python runtime; project framework is "
                 f"{project.framework!r} (use 'pprof-cpu' or 'pprof-heap' for Go)."
             )
-        if fw in {"node", "express", "nextjs", "rust", "java", "ruby"} or (
-            fw and fw not in SUPPORTED_PYTHON_FRAMEWORKS
-        ):
+        if fw in SUPPORTED_NODE_FRAMEWORKS:
+            raise ProfilerUnsupportedRuntimeError(
+                f"Tool {tool!r} requires a Python runtime; project framework is "
+                f"{project.framework!r} (use 'node-cpu' or 'node-heap' for Node.js)."
+            )
+        if fw in {"rust", "java", "ruby"} or (fw and fw not in SUPPORTED_PYTHON_FRAMEWORKS):
             raise ProfilerUnsupportedRuntimeError(
                 f"Framework {project.framework!r} is not yet supported by LocalProd's profiler. "
-                "TODO: Node --cpu-prof, Rust, Java, and Ruby profilers are not yet implemented."
+                "TODO: Rust, Java, and Ruby profilers are not yet implemented."
             )
 
     def get_latest(self, slug: str) -> ProfileResult | None:
@@ -115,6 +159,7 @@ class ProfilerManager:
         *,
         speedscope_json: str = "",
         raw_pprof_b64: str = "",
+        node_profile_json: str = "",
     ) -> ProfileResult:
         with self._lock:
             self._latest[slug] = result
@@ -124,6 +169,7 @@ class ProfilerManager:
                 "flamegraph_svg": result.flamegraph_svg,
                 "speedscope_json": speedscope_json,
                 "raw_pprof_b64": raw_pprof_b64,
+                "node_profile_json": node_profile_json,
             }
         return result.model_copy(deep=True)
 
@@ -524,18 +570,155 @@ class ProfilerManager:
         )
         return self._store_result(project.slug, result, raw_pprof_b64=raw_b64)
 
+    def capture_node(
+        self,
+        docker_manager: DockerManager,
+        project: ProjectConfig,
+        *,
+        tool: Literal["node-cpu", "node-heap"] = "node-cpu",
+        duration_s: int = 15,
+        include_idle: bool = False,
+        compose_project: str | None = None,
+        runtime_dir: Path | None = None,
+        profile_id: str | None = None,
+        app_cmd_override: str | None = None,
+    ) -> ProfileResult:
+        """Capture Node.js V8 `--cpu-prof`/`--heap-prof` via opt-in Compose override & SIGTERM."""
+        if tool not in {"node-cpu", "node-heap"}:
+            raise ValueError(f"Unsupported Node.js profiler tool: {tool!r}")
+
+        self._validate_target(project, tool=tool)
+        dur = max(1, min(120, int(duration_s)))
+        prof_id = validate_profile_id(profile_id or f"node-{secrets.token_hex(4)}")
+        cp_name = compose_project or docker_manager.resolve_compose_project(project.slug)
+        _, resolved_runtime = docker_manager.resolve_runtime_dir(project, runtime_dir=runtime_dir)
+        base_compose = safe_join(resolved_runtime, "docker-compose.yml")
+        if not base_compose.is_file():
+            raise ProfilerError(
+                f"Base Compose file not found at {base_compose}; start the stack first."
+            )
+
+        override_path = write_node_prof_override(
+            resolved_runtime,
+            project,
+            tool=tool,
+            profile_id=prof_id,
+            app_cmd_override=app_cmd_override,
+        )
+        filename = node_profile_filename(prof_id, tool)
+        container_profile_path = f"{NODE_PROFILES_DIR}/{filename}"
+        compose_cmd = docker_manager.resolve_compose_cmd()
+        raw_profile = ""
+
+        try:
+            docker_manager._run(
+                [
+                    *compose_cmd,
+                    "-p",
+                    cp_name,
+                    "-f",
+                    str(base_compose),
+                    "-f",
+                    str(override_path),
+                    "up",
+                    "-d",
+                    "--no-deps",
+                    "--force-recreate",
+                    "app",
+                ],
+                timeout_s=120.0,
+            )
+
+            deadline = time.monotonic() + 10.0
+            app_cid = ""
+            while time.monotonic() < deadline:
+                try:
+                    app_cid = docker_manager.find_running_container_id(
+                        project.slug, "app", compose_project=cp_name
+                    )
+                    break
+                except DockerError:
+                    time.sleep(0.25)
+            if not app_cid:
+                app_cid = docker_manager.find_running_container_id(
+                    project.slug, "app", compose_project=cp_name
+                )
+
+            time.sleep(1.0)
+            time.sleep(dur)
+
+            # Graceful SIGTERM stop lets Node invoke process.exit(0) and flush V8 profiles to disk.
+            docker_manager._run(["docker", "stop", "-t", "12", app_cid], timeout_s=30.0)
+
+            with tempfile.TemporaryDirectory(prefix="localprod-node-prof-") as tmp_dir:
+                local_out = Path(tmp_dir) / filename
+                docker_manager._run(
+                    ["docker", "cp", f"{app_cid}:{container_profile_path}", str(local_out)],
+                    timeout_s=20.0,
+                )
+                raw_profile = local_out.read_text(encoding="utf-8", errors="replace")
+        except DockerError as exc:
+            raise ProfilerError(f"{tool} capture failed: {exc}") from exc
+        finally:
+            # Always restore clean base `app` without NODE_OPTIONS profiling flags.
+            docker_manager._try_run(
+                [
+                    *compose_cmd,
+                    "-p",
+                    cp_name,
+                    "-f",
+                    str(base_compose),
+                    "up",
+                    "-d",
+                    "--no-deps",
+                    "--force-recreate",
+                    "app",
+                ],
+                timeout_s=60.0,
+            )
+
+        if tool == "node-cpu":
+            total_samples, hotspots = parse_v8_cpuprofile_json(
+                raw_profile,
+                include_idle=include_idle,
+            )
+        else:
+            total_samples, hotspots = parse_v8_heapprofile_json(raw_profile)
+
+        svg = render_flamegraph_svg(hotspots, tool=tool, total_samples=total_samples)
+        result = ProfileResult(
+            id=prof_id,
+            tool=tool,
+            duration_s=dur,
+            total_samples=total_samples,
+            status="completed",
+            hotspots=hotspots,
+            flamegraph_svg=svg,
+        )
+        return self._store_result(project.slug, result, node_profile_json=raw_profile)
+
     def capture(
         self,
         docker_manager: DockerManager,
         project: ProjectConfig,
         *,
-        tool: Literal["py-spy", "memray", "pprof-cpu", "pprof-heap"] = "py-spy",
+        tool: ProfilerTool = "py-spy",
         duration_s: int = 15,
         include_idle: bool = False,
         compose_project: str | None = None,
         runtime_dir: Path | None = None,
     ) -> ProfileResult:
-        """Dispatch a Python (`py-spy`/`memray`) or Go (`pprof-cpu`/`pprof-heap`) capture."""
+        """Dispatch a Python, Go (`pprof`), or Node.js V8 profile capture."""
+        if tool in {"node-cpu", "node-heap"}:
+            return self.capture_node(
+                docker_manager,
+                project,
+                tool=tool,
+                duration_s=duration_s,
+                include_idle=include_idle,
+                compose_project=compose_project,
+                runtime_dir=runtime_dir,
+            )
         if tool in {"pprof-cpu", "pprof-heap"}:
             return self.capture_pprof(
                 docker_manager,
@@ -567,7 +750,9 @@ __all__ = [
     "PPROF_HELPER_IMAGE",
     "ProfilerError",
     "ProfilerManager",
+    "ProfilerTool",
     "ProfilerUnsupportedRuntimeError",
     "SUPPORTED_GO_FRAMEWORKS",
+    "SUPPORTED_NODE_FRAMEWORKS",
     "SUPPORTED_PYTHON_FRAMEWORKS",
 ]

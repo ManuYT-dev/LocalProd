@@ -322,6 +322,10 @@ def render_flamegraph_svg(
         root_label = f"root (Go pprof CPU — {total_samples} samples)"
     elif tool == "pprof-heap":
         root_label = f"root (Go pprof heap — {total_samples} bytes)"
+    elif tool == "node-cpu":
+        root_label = f"root (Node.js V8 CPU — {total_samples} samples)"
+    elif tool == "node-heap":
+        root_label = f"root (Node.js V8 heap — {total_samples} bytes)"
     else:
         root_label = f"root (Python CPU — {total_samples} samples)"
 
