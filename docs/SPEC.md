@@ -88,7 +88,7 @@ A lightweight, open-source **local production parity tester** for web frameworks
 - **Spark-Style Profiler (Python Default, Custom-Dockerfile Safe):**
   - **`py-spy` (default CPU sampler):** Opt-in profiler sidecar running as `user: "0:0"` with `pid: "service:app"` and `cap_add: [SYS_PTRACE]` (never `--privileged`, omitted from default prod config) using a static musl `py-spy` binary—works on untouched glibc, Alpine, and non-root custom `Dockerfile`s (`--subprocesses`, SVG flamegraph / Speedscope JSON / `top` / `dump`).
   - **`memray` (optional memory/leak profiler):** Opt-in Compose override wrapping `START_CMD` with `memray run -o ...` (installing into an ephemeral mount/venv if absent) rather than fragile `gdb`-based `memray attach`.
-  - Other runtimes (Go `pprof`, Node `--cpu-prof`, Rust/Java/Ruby) = **TODO**.
+  - Other runtimes: Go `pprof` (`T1`) and Node.js `--cpu-prof`/`--heap-prof` (`T2`) are scheduled in **Section 13 (`v1.1.0`)**; Rust/Java/Ruby remain **TODO**.
 - **Run History:** Project-scoped git-ignored `history/` storing JSON snapshots + profiler artifacts, `Run A` vs. `Run B` diff table, HTML/Markdown/JSON export.
 
 ## 11. Portable Config, Headless CLI / CI Mode (`localprod`) & Teardown
@@ -113,3 +113,25 @@ localprod/
 ├── examples/                   # Multi-framework demo apps (Wagtail/Django, Flask, FastAPI, Node, Go, buggy-demo Fault Lab)
 └── tests/                      # unit/, ui/, fixtures/ (minimal test container), integration/
 ```
+
+## 13. Phase 2 (`v1.1.0`) Planned Scope
+
+`v1.0.0` shipped in Commits `01–30`. Phase 2 (`v1.1.0`, Commits `31–39`) adds polyglot Spark profiling, DB-side query visibility, continuous soak leak tracking, log triage UX, support bundles, and two minor real-browser polish fixes — while strictly preserving the **Intentionally Excluded** boundary (no raw config editors, no OS autostart daemons, no Kubernetes/multi-node clustering, no in-app framework SQL profilers/APM agents, and no cloud sync/accounts/telemetry).
+
+- **UI Polish (Real-Browser Audit Fixes — Commit `32`):**
+  - Clear `#shutdown-drain-card` placeholder `SIGTERM`/`SIGKILL` numbers in live mode until a real drain probe executes (keep `?mock=1` deterministic preview fixture intact).
+  - Eliminate the brief `"Select project"` flash inside `#btn-project-switcher` during reload hydration.
+- **`N12` — Live Logs Filtering & Failure-to-Log Jump (Commit `33`):**
+  - Add `All` / `ERROR` / `WARN` / `INFO` severity filter pills plus safe text/regex filtering inside `#drawer-logs`.
+  - Add 1-click jump links from `#sample-failure-inspector` timestamps to correlated proxy/app log lines.
+- **`T1` — Go `net/http/pprof` Profiling into Spark Viewer (Commit `34`):**
+  - Opt-in Go `pprof` CPU and heap capture (`pprof-cpu` / `pprof-heap`) parsed in pure Python (zero host `go` binary dependency) into Mission Control's interactive flamegraph and Top-Function Hotspots table, with opt-in `examples/go` wiring.
+- **`T2` — Node.js `--cpu-prof` / `--heap-prof` Override into Spark Viewer (Commit `35`):**
+  - Opt-in Compose override running Node.js with `--cpu-prof` / `--heap-prof`, parsing V8 `.cpuprofile` / `.heapprofile` call trees into Spark flamegraphs and hotspots, verified against `examples/node`.
+- **`N5` — Postgres `pg_stat_statements` Slow-Query & N+1 Summary (Commit `36`):**
+  - Strictly **DB-side** `pg_stat_statements` extension on the `postgres` profile (**zero** framework SQL profiler or in-app APM agent). Surfaces slow queries and probable N+1 call bursts in Mission Control with mandatory `FlowScrubber` literal redaction before display or disk write.
+- **`N6` — Continuous Soak RSS Memory-Leak Slope Tracker (Commit `37`):**
+  - Post-warmup rolling linear-regression RSS tracker (`MB/min`, `R²`, projected time-to-OOM `137`) flagging sustained leaks inside `Load & Breakpoint` / `Control Panel` and exposing a `--max-rss-slope` gate for headless `--ci` runs.
+- **`N11` — 1-Click Pre-Scrubbed Debug `.zip` Support Bundle (Commit `38`):**
+  - 1-click Web UI export and `localprod support-bundle` CLI command packaging `project.yaml`, `Caddyfile`, `docker-compose.yml`, recent logs, Stage 1 audit JSON, Stage 2 load summary, and Spark flamegraph into a `.zip` archive with **mandatory pre-zip secret and `<USER_HOME>` host-path redaction** (`.env.secrets`, auth tokens, and `recordings/files/` are never bundled).
+- **Still Deferred (`TODO`):** Rust/Java/Ruby profilers and Celery Beat remain explicit `TODO`s.
