@@ -30,8 +30,13 @@ The app exposes two on-demand routes backed by the top-level function `burn_cpu_
    curl.exe -k --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/cpu-spin?seconds=45"
    ```
 2. Switch to **Control Panel** in the browser. Within a few seconds, the live poller updates `Your App` showing a pegged CPU bar and the amber **`THROTTLED`** badge.
+
+![Annotated Control Panel — Start All, Tiny VPS Cap, and THROTTLED Badge](assets/annotated-control-panel.png)
+
 3. Open **Profiler (Spark)**, keep **`py-spy`** selected, set duration to `10` seconds, and click **Capture Profile**.
 4. Inspect the rendered **Spark-Style Interactive Flamegraph** and **Top-Function Hotspots** table: you will see **`burn_cpu_forever`** dominating CPU samples. Click its frame to highlight and filter the matching hotspot row.
+
+![Annotated Spark Profiler — py-spy Catching burn_cpu_forever](assets/annotated-spark-flamegraph.png)
 
 ## 3. Trigger Worker Starvation & Test the `Abort` Kill-Switch
 
@@ -45,6 +50,8 @@ The app exposes two on-demand routes backed by the top-level function `burn_cpu_
 4. Watch `p95` spike relative to `p50` while container CPU remains low. Mission Control surfaces the **`Worker Starvation Detected`** warning banner (`p95 / p50 >= 5` or `502`/`504 > 1%` with `< 40%` CPU and `< 80%` RAM).
 5. Click the red **`Abort`** button in the Top Bar to cancel immediately—status switches to `aborted` and active VUs drop to `0`.
 
+![Annotated Load & Breakpoint — Worker Starvation and Abort Kill-Switch](assets/annotated-load-starvation.png)
+
 ## 4. Catch Intentional `DEBUG=True` & Header Misconfigurations
 
 `POST /bug/misconfig?enabled=true` flips a runtime flag (`/tmp/localprod_buggy_misconfig.flag`) that exposes `debug: true`, strips security headers (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`), reflects arbitrary CORS origins, disables `Secure`/`HttpOnly` on `/set-cookie`, and leaks a Python traceback on `404`.
@@ -55,6 +62,8 @@ The app exposes two on-demand routes backed by the top-level function `burn_cpu_
    ```
 2. Open **Smoke & Security** and click **Run Security Audit**.
 3. Confirm **`Production DEBUG Mode`** (`FAIL`), **`CORS Origin & Credentials Policy`** reflection (`FAIL`), **`404/500 Error & Stack Trace Leaks`** (`FAIL`), and **`HTTP Security Headers`** (`WARN`) are flagged alongside the live **`SIGTERM` Shutdown Drain Summary**. *(Note: `Secure` cookie flags are checked by **Smoke Test**, not **Run Security Audit**.)*
+
+![Annotated Smoke & Security Audit — Misconfigurations and Drain Summary](assets/annotated-smoke-security.png)
 4. Disable it again when finished:
    ```powershell
    curl.exe -k -X POST --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/misconfig?enabled=false"

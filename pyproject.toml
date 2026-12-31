@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "localprod"
-version = "0.1.0"
+version = "1.0.0"
 description = "Lightweight, open-source local production parity tester for web frameworks."
 readme = "README.md"
 requires-python = ">=3.12"

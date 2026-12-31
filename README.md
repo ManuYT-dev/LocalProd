@@ -2,6 +2,12 @@
 
 LocalProd is a lightweight, open-source **local production parity tester** for web apps. It bundles an offline-first **Mission Control Web UI** (`127.0.0.1:8787`), Caddy internal-CA HTTPS, VPS cgroup caps with Swap-Lock, Stage 1 smoke/security audits, pre-disk secret-scrubbed flow recording, Stage 2 HTTP/2 load & auto-breakpoint testing, Python spark-style profiling (`py-spy` / `memray`), and a zero-sudo `--ci` CLI into one on-demand local sandbox.
 
+![LocalProd Mission Control Web UI](docs/assets/hero-mission-control.png)
+
+| Python `py-spy` Spark Flamegraph (`burn_cpu_forever`) | Stage 2 HTTP/2 Load & Worker Starvation Detection |
+| :---: | :---: |
+| [![Spark py-spy flamegraph catching burn_cpu_forever](docs/assets/spark-flamegraph.png)](docs/BUGGY_DEMO.md) | [![Stage 2 Load & Worker Starvation telemetry](docs/assets/load-starvation.png)](docs/TESTING_YOUR_APP.md) |
+
 ## Supported Backends & Packaging
 - **Frameworks:** Wagtail, Django, Flask, FastAPI, Node.js, and Go — plus folder-less **Attach Mode** for any already-running local port via `host.docker.internal:host-gateway`.
 - **Packaging & Docker:** Auto-detects `requirements.txt`, `pyproject.toml`, `uv.lock`, `poetry.lock`, and existing custom `Dockerfile`s (with an override toggle and regex-validated extra `apt` packages).
