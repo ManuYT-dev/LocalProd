@@ -257,19 +257,39 @@
     }
   }
 
+  /**
+   * Read a server-injected `<meta name="...">` content attribute synchronously.
+   * @param {string} name
+   * @returns {string}
+   */
+  function readMetaContent(name) {
+    if (typeof document === "undefined" || !document.querySelector) {
+      return "";
+    }
+    const el = document.querySelector('meta[name="' + name + '"]');
+    return el ? String(el.getAttribute("content") || "").trim() : "";
+  }
+
   document.addEventListener("alpine:init", function () {
     window.Alpine.data("localprodShell", function () {
+      const isMockInitial =
+        window.LocalProdApi && typeof window.LocalProdApi.isMockMode === "function"
+          ? window.LocalProdApi.isMockMode()
+          : false;
+      const initialActiveSlug = isMockInitial ? "" : readMetaContent("localprod-active-slug");
+      const initialProjectDomain = isMockInitial ? "" : readMetaContent("localprod-active-domain");
       return {
         darkMode: true,
         sidebarCollapsed: false,
         activeTab: "control",
         navItems: NAV_ITEMS,
-        mockMode: false,
+        mockMode: isMockInitial,
         loading: true,
         errorMessage: "",
 
         projects: [],
-        activeProjectSlug: "",
+        activeProjectSlug: initialActiveSlug,
+        initialProjectDomain: initialProjectDomain,
         prechecks: null,
         servicesByProject: {},
         smokeChecks: [],
@@ -322,7 +342,8 @@
         liveQrSvg: "",
         liveSslHelpers: null,
         liveAttachLoopback: null,
-        shutdownDrainSummary: JSON.parse(JSON.stringify(DEFAULT_SHUTDOWN_SUMMARY)),
+        shutdownDrainProbed: false,
+        shutdownDrainSummary: { grace_period_s: 10, sigterm: null, sigkill: null },
 
         // View 3: Flow Recorder & .har Import transient UI state
         selectedFlowId: "",
@@ -407,6 +428,13 @@
           this.darkMode = readStoredTheme();
           this.applyTheme();
           this.mockMode = window.LocalProdApi.isMockMode();
+          if (this.mockMode) {
+            this.shutdownDrainProbed = true;
+            this.shutdownDrainSummary = JSON.parse(JSON.stringify(DEFAULT_SHUTDOWN_SUMMARY));
+          } else {
+            this.shutdownDrainProbed = false;
+            this.shutdownDrainSummary = { grace_period_s: 10, sigterm: null, sigkill: null };
+          }
 
           try {
             const data = await window.LocalProdApi.getBootstrapState();
@@ -1092,7 +1120,12 @@
             }
             this.activeProjectSlug = activeSlug;
             const switched = this.activeProject;
+            this.initialProjectDomain = switched ? switched.domain : "";
             this.syncSettingsFromProject();
+            if (!this.mockMode) {
+              this.shutdownDrainProbed = false;
+              this.shutdownDrainSummary = { grace_period_s: 10, sigterm: null, sigkill: null };
+            }
 
             if (result && result.services) {
               this.servicesByProject = result.services;
@@ -2026,6 +2059,7 @@
             }
             if (res.shutdown_summary) {
               this.shutdownDrainSummary = res.shutdown_summary;
+              this.shutdownDrainProbed = true;
             }
             if (this.mockMode) {
               this.activeTab = "smoke";
@@ -2044,14 +2078,19 @@
               );
               probeRan = true;
               if (probe) {
-                if (typeof probe.grace_period_s === "number") {
-                  this.shutdownDrainSummary.grace_period_s = probe.grace_period_s;
-                }
-                this.shutdownDrainSummary.sigterm = {
-                  completed_inflight: Number(probe.completed_200 || 0),
-                  dropped_requests: Number(probe.dropped_or_error || 0),
-                  drain_ms: Math.round(Number(probe.duration_ms || 0)),
-                  exit_code: 0,
+                this.shutdownDrainProbed = true;
+                this.shutdownDrainSummary = {
+                  grace_period_s:
+                    typeof probe.grace_period_s === "number"
+                      ? probe.grace_period_s
+                      : this.shutdownDrainSummary.grace_period_s,
+                  sigterm: {
+                    completed_inflight: Number(probe.completed_200 || 0),
+                    dropped_requests: Number(probe.dropped_or_error || 0),
+                    drain_ms: Math.round(Number(probe.duration_ms || 0)),
+                    exit_code: 0,
+                  },
+                  sigkill: null,
                 };
                 const probeCheck = {
                   id: "shutdown-probe",

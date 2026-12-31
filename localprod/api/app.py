@@ -99,13 +99,23 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
-def _inject_auth_meta_tags(raw_html: str, auth: SessionAuth) -> str:
-    """Inject per-launch token and CSRF `<meta>` tags into `index.html` without inline scripts."""
+def _inject_auth_meta_tags(
+    raw_html: str,
+    auth: SessionAuth,
+    *,
+    active_slug: str = "",
+    active_domain: str = "",
+) -> str:
+    """Inject per-launch token, CSRF, and active-project `<meta>` tags into `index.html`."""
     token_escaped = html.escape(auth.token, quote=True)
     csrf_escaped = html.escape(auth.csrf_token, quote=True)
+    slug_escaped = html.escape(active_slug, quote=True)
+    domain_escaped = html.escape(active_domain, quote=True)
     meta_block = (
         f'    <meta name="localprod-token" content="{token_escaped}" />\n'
         f'    <meta name="localprod-csrf" content="{csrf_escaped}" />\n'
+        f'    <meta name="localprod-active-slug" content="{slug_escaped}" />\n'
+        f'    <meta name="localprod-active-domain" content="{domain_escaped}" />\n'
     )
     head_close = "</head>"
     if head_close in raw_html:
@@ -238,7 +248,23 @@ def create_app(
     async def index() -> HTMLResponse:
         """Serve the offline Mission Control UI shell with per-launch auth metadata."""
         raw_html = (resolved_webui / "index.html").read_text(encoding="utf-8")
-        rendered_html = _inject_auth_meta_tags(raw_html, auth)
+        active_slug = ""
+        active_domain = ""
+        try:
+            resolved_slug = store.get_active_project_slug()
+            if resolved_slug:
+                project = store.get_project(resolved_slug, mask_secrets=True)
+                active_slug = resolved_slug
+                active_domain = project.domain
+        except Exception:
+            active_slug = ""
+            active_domain = ""
+        rendered_html = _inject_auth_meta_tags(
+            raw_html,
+            auth,
+            active_slug=active_slug,
+            active_domain=active_domain,
+        )
         response = HTMLResponse(content=rendered_html)
         response.set_cookie(
             key=CSRF_COOKIE_NAME,

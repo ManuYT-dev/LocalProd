@@ -11,7 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from localprod.api.app import WEBUI_DIR
+from localprod.api.app import WEBUI_DIR, _inject_auth_meta_tags, create_app
+from localprod.api.security import SessionAuth
+from localprod.config.store import ProjectStore
 from localprod.models import (
     EnvVarItem,
     MockWorkspaceFixture,
@@ -188,3 +190,59 @@ def test_compiled_tailwind_css_contains_shell_utilities(client: TestClient) -> N
     assert "[x-cloak]" in css_text
     assert ".dark" in css_text
     assert ".lp-pulse-dot" in css_text
+
+
+@pytest.mark.unit
+def test_active_project_meta_tags_escaped_and_empty_when_unregistered(tmp_path: Path) -> None:
+    """Injected active project meta tags escape HTML chars and stay empty when none registered."""
+    auth = SessionAuth(port=8787, localprod_home=tmp_path / "auth_home")
+    escaped_html = _inject_auth_meta_tags(
+        "<html><head></head><body></body></html>",
+        auth,
+        active_slug='slug"with<chars>&1',
+        active_domain='bad"domain<xss>&.internal',
+    )
+    assert (
+        '<meta name="localprod-active-slug" content="slug&quot;with&lt;chars&gt;&amp;1" />'
+        in escaped_html
+    )
+    assert (
+        '<meta name="localprod-active-domain" content="bad&quot;domain&lt;xss&gt;&amp;.internal" />'
+        in escaped_html
+    )
+
+    empty_home = tmp_path / "empty_home"
+    empty_app = create_app(host="127.0.0.1", port=8787, localprod_home=empty_home)
+    empty_client = TestClient(empty_app, base_url="http://127.0.0.1:8787")
+    empty_resp = empty_client.get("/")
+    assert empty_resp.status_code == 200
+    assert '<meta name="localprod-active-slug" content="" />' in empty_resp.text
+    assert '<meta name="localprod-active-domain" content="" />' in empty_resp.text
+
+    active_home = tmp_path / "active_home"
+    repo_dir = tmp_path / "demo_repo"
+    repo_dir.mkdir()
+    store = ProjectStore(localprod_home=active_home)
+    store.save_project(
+        ProjectConfig(
+            slug="hydration-demo",
+            name="Hydration Demo",
+            domain="hydration.internal",
+            path=str(repo_dir),
+            mode="managed",
+        )
+    )
+    active_app = create_app(
+        host="127.0.0.1",
+        port=8787,
+        localprod_home=active_home,
+        project_store=store,
+    )
+    active_client = TestClient(active_app, base_url="http://127.0.0.1:8787")
+    active_resp = active_client.get("/")
+    assert active_resp.status_code == 200
+    assert '<meta name="localprod-active-slug" content="hydration-demo" />' in active_resp.text
+    assert (
+        '<meta name="localprod-active-domain" content="hydration.internal" />'
+        in active_resp.text
+    )

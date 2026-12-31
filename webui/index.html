@@ -77,7 +77,7 @@
               ></span>
               <span
                 class="truncate font-mono text-[11px] tabular-nums"
-                x-text="activeProject ? activeProject.domain : 'Select project'"
+                x-text="activeProject ? activeProject.domain : (loading ? (initialProjectDomain || 'Loading...') : 'Select project')"
               ></span>
               <svg class="h-3.5 w-3.5 shrink-0 text-slate-400" viewBox="0 0 20 20" fill="currentColor">
                 <path
@@ -1185,44 +1185,84 @@
                   Drain Probe
                 </span>
               </div>
-              <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div
+                x-show="!shutdownDrainProbed"
+                id="shutdown-drain-empty"
+                class="mt-3 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 p-4 text-xs text-slate-600 dark:border-[#1E293B] dark:bg-[#0B0F17]/60 dark:text-slate-400"
+              >
+                <div class="font-medium text-slate-800 dark:text-slate-200">
+                  No shutdown drain probe recorded yet
+                </div>
+                <p class="mt-1 text-[11px] leading-relaxed">
+                  Start the managed stack and click <span class="font-semibold text-slate-800 dark:text-slate-200">Run Security Audit</span> to measure graceful <span class="font-mono">SIGTERM</span> draining and exit behavior.
+                </p>
+              </div>
+              <div x-show="shutdownDrainProbed" x-cloak class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
                 <div class="rounded-lg border border-[#10B981]/40 bg-[#10B981]/5 p-3">
                   <div class="flex items-center justify-between gap-2">
                     <span class="font-mono text-xs font-semibold text-emerald-800 dark:text-[#10B981]">SIGTERM (Graceful)</span>
-                    <span class="rounded bg-[#10B981]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 tabular-nums dark:text-[#10B981]" x-text="'exit ' + shutdownDrainSummary.sigterm.exit_code"></span>
+                    <span
+                      class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
+                      x-bind:class="shutdownDrainSummary.sigterm ? 'bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]' : 'bg-slate-200 text-slate-600 dark:bg-[#1E293B] dark:text-slate-400'"
+                      x-text="shutdownDrainSummary.sigterm ? ('exit ' + shutdownDrainSummary.sigterm.exit_code) : 'Not probed'"
+                    ></span>
                   </div>
                   <div class="mt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
                     <div>
                       <div class="text-[10px] text-slate-500 dark:text-slate-400">Completed</div>
-                      <div class="font-semibold text-emerald-700 dark:text-[#10B981]" x-text="shutdownDrainSummary.sigterm.completed_inflight"></div>
+                      <div
+                        class="font-semibold"
+                        x-bind:class="shutdownDrainSummary.sigterm ? 'text-emerald-700 dark:text-[#10B981]' : 'text-slate-500 dark:text-slate-400'"
+                        x-text="shutdownDrainSummary.sigterm ? shutdownDrainSummary.sigterm.completed_inflight : '—'"
+                      ></div>
                     </div>
                     <div>
                       <div class="text-[10px] text-slate-500 dark:text-slate-400">Dropped</div>
-                      <div class="font-semibold" x-text="shutdownDrainSummary.sigterm.dropped_requests"></div>
+                      <div
+                        class="font-semibold"
+                        x-text="shutdownDrainSummary.sigterm ? shutdownDrainSummary.sigterm.dropped_requests : '—'"
+                      ></div>
                     </div>
                     <div>
                       <div class="text-[10px] text-slate-500 dark:text-slate-400">Drain Time</div>
-                      <div class="font-semibold" x-text="shutdownDrainSummary.sigterm.drain_ms + ' ms'"></div>
+                      <div
+                        class="font-semibold"
+                        x-text="shutdownDrainSummary.sigterm ? (shutdownDrainSummary.sigterm.drain_ms + ' ms') : '—'"
+                      ></div>
                     </div>
                   </div>
                 </div>
                 <div class="rounded-lg border border-[#F43F5E]/40 bg-[#F43F5E]/5 p-3">
                   <div class="flex items-center justify-between gap-2">
                     <span class="font-mono text-xs font-semibold text-rose-800 dark:text-[#F43F5E]">SIGKILL (Abrupt)</span>
-                    <span class="rounded bg-[#F43F5E]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-700 tabular-nums dark:text-[#F43F5E]" x-text="'exit ' + shutdownDrainSummary.sigkill.exit_code"></span>
+                    <span
+                      class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
+                      x-bind:class="shutdownDrainSummary.sigkill ? 'bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]' : 'bg-slate-200 text-slate-600 dark:bg-[#1E293B] dark:text-slate-400'"
+                      x-text="shutdownDrainSummary.sigkill ? ('exit ' + shutdownDrainSummary.sigkill.exit_code) : 'Not probed'"
+                    ></span>
                   </div>
                   <div class="mt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
                     <div>
                       <div class="text-[10px] text-slate-500 dark:text-slate-400">Completed</div>
-                      <div class="font-semibold" x-text="shutdownDrainSummary.sigkill.completed_inflight"></div>
+                      <div
+                        class="font-semibold"
+                        x-text="shutdownDrainSummary.sigkill ? shutdownDrainSummary.sigkill.completed_inflight : '—'"
+                      ></div>
                     </div>
                     <div>
                       <div class="text-[10px] text-slate-500 dark:text-slate-400">Dropped</div>
-                      <div class="font-semibold text-rose-700 dark:text-[#F43F5E]" x-text="shutdownDrainSummary.sigkill.dropped_requests"></div>
+                      <div
+                        class="font-semibold"
+                        x-bind:class="shutdownDrainSummary.sigkill ? 'text-rose-700 dark:text-[#F43F5E]' : 'text-slate-500 dark:text-slate-400'"
+                        x-text="shutdownDrainSummary.sigkill ? shutdownDrainSummary.sigkill.dropped_requests : '—'"
+                      ></div>
                     </div>
                     <div>
                       <div class="text-[10px] text-slate-500 dark:text-slate-400">Terminated</div>
-                      <div class="font-semibold" x-text="shutdownDrainSummary.sigkill.drain_ms + ' ms'"></div>
+                      <div
+                        class="font-semibold"
+                        x-text="shutdownDrainSummary.sigkill ? (shutdownDrainSummary.sigkill.drain_ms + ' ms') : '—'"
+                      ></div>
                     </div>
                   </div>
                 </div>

@@ -428,9 +428,12 @@ def test_settings_presets_converter_headroom_and_secrets(ui_page: Page) -> None:
 
 def test_smoke_trust_flow_har_and_demos(ui_page: Page) -> None:
     """Verify Smoke OS trust tabs & QR card, Flow step builder & HAR scrubber modal, and 5 demos."""
-    # 1. Smoke & Security: OS Trust tabs + QR card + Offline DNS fallback tip.
+    # 1. Smoke & Security: Shutdown drain preview + OS trust tabs + QR card + DNS fallback tip.
     ui_page.locator('[data-nav-tab="smoke"]').click()
     expect(ui_page.locator("#view-smoke")).to_be_visible()
+    expect(ui_page.locator("#shutdown-drain-empty")).to_be_hidden()
+    expect(ui_page.locator("#shutdown-drain-card")).to_contain_text("1420 ms")
+    expect(ui_page.locator("#shutdown-drain-card")).to_contain_text("exit 137")
     expect(ui_page.locator("#os-trust-helpers-card")).to_be_visible()
 
     trust_code = ui_page.locator("#trust-snippet-code")
@@ -691,6 +694,13 @@ def test_live_demo_launch_from_ui(page: Page, tmp_path: Path) -> None:
         )
 
         page.goto(f"{base_url}/", wait_until="networkidle")
+
+        # Live mode must show empty state in #shutdown-drain-card until a probe runs.
+        page.locator('[data-nav-tab="smoke"]').click()
+        expect(page.locator("#view-smoke")).to_be_visible()
+        expect(page.locator("#shutdown-drain-empty")).to_be_visible()
+        expect(page.locator("#shutdown-drain-card")).not_to_contain_text("1420 ms")
+
         page.locator('[data-nav-tab="demos"]').click()
         expect(page.locator("#view-demos")).to_be_visible()
         expect(page.locator("[data-demo-card]")).to_have_count(6)
@@ -711,6 +721,33 @@ def test_live_demo_launch_from_ui(page: Page, tmp_path: Path) -> None:
         expect(page.locator("#btn-project-switcher")).to_contain_text(
             "go-demo.internal", timeout=15000
         )
+
+        # Observe #btn-project-switcher across reload to ensure "Select project" never flashes.
+        page.add_init_script(
+            """
+            window.__lpSwitcherTexts = [];
+            const recordSwitcher = () => {
+              const btn = document.getElementById("btn-project-switcher");
+              if (!btn) return;
+              const text = (btn.innerText || btn.textContent || "").trim();
+              if (text && window.__lpSwitcherTexts[window.__lpSwitcherTexts.length - 1] !== text) {
+                window.__lpSwitcherTexts.push(text);
+              }
+            };
+            const obs = new MutationObserver(recordSwitcher);
+            obs.observe(document, { childList: true, subtree: true, characterData: true });
+            document.addEventListener("DOMContentLoaded", recordSwitcher);
+            """
+        )
+        page.reload(wait_until="domcontentloaded")
+        expect(page.locator('meta[name="localprod-active-domain"]')).to_have_attribute(
+            "content", "go-demo.internal"
+        )
+        expect(page.locator("#btn-project-switcher")).to_contain_text("go-demo.internal")
+        switcher_texts: list[str] = page.evaluate("window.__lpSwitcherTexts || []")
+        assert not any(
+            "Select project" in item for item in switcher_texts
+        ), f"Observed 'Select project' hydration flash: {switcher_texts}"
     finally:
         page.unroute("**/*", handle_route)
         server.should_exit = True
