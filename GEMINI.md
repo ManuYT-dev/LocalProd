@@ -6,6 +6,7 @@ LocalProd is a lightweight, open-source **local production parity tester** for w
 - Spec: `@docs/SPEC.md`
 - Staged Roadmap: `@docs/ROADMAP.md`
 - Testing Guide: `@docs/TESTING_YOUR_APP.md`
+- Live Buggy Demo Guide: `@docs/BUGGY_DEMO.md`
 - Technical Reference: `@docs/REFERENCE.md`
 - Model Routing: `@docs/MODEL_ROUTING.md`
 - Autonomous Build Skill: `.agents/skills/build-roadmap/SKILL.md`
@@ -29,7 +30,7 @@ LocalProd is a lightweight, open-source **local production parity tester** for w
 - **Python:** `Python 3.12.2` + `pip 26.2.1` (`uv`, `poetry`, and global `ruff` are NOT installed; install `ruff`, app deps, and dev deps into `.venv`).
 - **Docker:** CLI `29.7.2` + Compose `v5.3.1` (`C:\Program Files\Docker\cli-plugins\docker-compose.exe`).
   - Inside the sandbox, invoke Compose via `& "C:\Program Files\Docker\cli-plugins\docker-compose.exe"` (since `~/.docker/config.json` is blocked).
-  - Docker Desktop daemon is **currently offline** (`//./pipe/docker_engine`). Commits `01–11` run without it; Commits `12–26` require Docker Desktop running + `BypassSandbox: true`.
+  - Commits `01–11` and `unit`/`ui` tests run without Docker; Commits `12+` and `@pytest.mark.docker` require Docker Desktop running (`//./pipe/docker_engine`) + `BypassSandbox: true`.
 - **Other Runtimes:** `Node.js v22.12.0` is strictly for `examples/node` (Commit `25`)—never use Node/npm for LocalProd's Web UI. Host `go` is NOT installed (`examples/go` builds inside Docker in Commit `25`).
 
 ## Always-On Core Invariants

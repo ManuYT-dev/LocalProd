@@ -1,6 +1,6 @@
-# LocalProd — 26-Commit Model Routing Specification
+# LocalProd — Staged Model Routing Specification
 
-This document defines the canonical model routing strategy for **Google Antigravity (`Orchestrator — Carbon` mode)** executing the 26 commits in `docs/ROADMAP.md` via `.agents/skills/build-roadmap/SKILL.md`.
+This document defines the canonical model routing strategy for **Google Antigravity (`Orchestrator — Carbon` mode)** executing the commits in `docs/ROADMAP.md` via `.agents/skills/build-roadmap/SKILL.md`.
 
 ## Routing Philosophy
 - **`Gemini Helium (High)`** — Deterministic scaffolding, UI views against locked mock contracts, rule-based detectors, Compose profile wrappers, report exporters, and sequential HTTP checks. Fast iteration with lower token cost.
@@ -12,7 +12,7 @@ This document defines the canonical model routing strategy for **Google Antigrav
 2. `Orchestrator (Carbon)` verifies the test/gate output and runs the staged secret audit before committing.
 3. If any commit fails verification twice consecutively—or hits an offline external dependency (e.g., stopped Docker Desktop daemon at Commit `12+`)—**halt immediately and escalate to `Orchestrator (Carbon)`** rather than bypassing tests or improvising around failing invariants.
 
-## 26-Commit Routing Table
+## Staged Routing Table
 
 | Commit | Roadmap Message | Assigned Model | 1-Line Rationale |
 | :--- | :--- | :--- | :--- |
@@ -44,3 +44,4 @@ This document defines the canonical model routing strategy for **Google Antigrav
 | `26` | `docs(release): complete 26-commit audit and organize hub-and-spoke documentation` | `Orchestrator (Carbon)` | Full 26-commit audit fixes (standby `spawn` load daemon, threadpooled FastAPI routes, live UI poller) plus hub-and-spoke `README.md` + `docs/TESTING_YOUR_APP.md` + `docs/REFERENCE.md`. |
 | `27` | `feat(examples): add intentional-bug demo app with live loop detection guide` | `Gemini Neon (High)` | Intentional-bug FastAPI Fault Lab (`burn_cpu_forever`, slow-block, memory-spike, misconfig toggle), catalog/mock/test wiring, and `docs/BUGGY_DEMO.md`. |
 | `28` | `fix(ui): resolve real-browser detection and end-to-end issues` | `Orchestrator (Carbon)` | Fix Alpine `<template x-for>` `<select>` sync across `#select-active-flow`, `#input-persona-flow`, and persona rows caught during live browser E2E, with Playwright regression test. |
+| `29` | `docs(audit): sync all documentation and links with verified codebase` | `Orchestrator (Carbon)` | Final Phase 4 doc/link/anchor/CLI freshness sync across `docs/`, `GEMINI.md`, and in-UI demo tutorials, backed by full 3-tier `pytest` suite. |

@@ -25,9 +25,9 @@ The app exposes two on-demand routes backed by the top-level function `burn_cpu_
 | `GET /bug/cpu-spin?seconds=30` | Bounded tight CPU loop (`0.05s–120s`) inside `burn_cpu_forever(max_seconds=...)` | Safe `py-spy` flamegraph capture + auto-recovery |
 | `GET /bug/infinite-loop` | Unbounded tight CPU loop inside `burn_cpu_forever(max_seconds=None)` | Testing continuous lockup, `THROTTLED`, and `SIGTERM`/`SIGKILL` recovery |
 
-1. Trigger a bounded 30–45 second CPU spin through Caddy (no `/etc/hosts` edit needed):
+1. Trigger a bounded 30–45 second CPU spin through Caddy (no `/etc/hosts` edit needed; use `curl` instead of `curl.exe` on macOS/Linux):
    ```powershell
-   curl -k --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/cpu-spin?seconds=45"
+   curl.exe -k --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/cpu-spin?seconds=45"
    ```
 2. Switch to **Control Panel** in the browser. Within a few seconds, the live poller updates `Your App` showing a pegged CPU bar and the amber **`THROTTLED`** badge.
 3. Open **Profiler (Spark)**, keep **`py-spy`** selected, set duration to `10` seconds, and click **Capture Profile**.
@@ -51,13 +51,13 @@ The app exposes two on-demand routes backed by the top-level function `burn_cpu_
 
 1. Enable misconfiguration mode:
    ```powershell
-   curl -k -X POST --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/misconfig?enabled=true"
+   curl.exe -k -X POST --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/misconfig?enabled=true"
    ```
-2. Open **Smoke & Security** and click **Expanded Security Audit**.
-3. Confirm **`Production DEBUG Mode`**, security header/CORS, cookie flag, and `404`/`500` leak checks flag **`FAIL`** or **`WARN`**.
+2. Open **Smoke & Security** and click **Run Security Audit**.
+3. Confirm **`Production DEBUG Mode`** (`FAIL`), **`CORS Origin & Credentials Policy`** reflection (`FAIL`), **`404/500 Error & Stack Trace Leaks`** (`FAIL`), and **`HTTP Security Headers`** (`WARN`) are flagged alongside the live **`SIGTERM` Shutdown Drain Summary**. *(Note: `Secure` cookie flags are checked by **Smoke Test**, not **Run Security Audit**.)*
 4. Disable it again when finished:
    ```powershell
-   curl -k -X POST --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/misconfig?enabled=false"
+   curl.exe -k -X POST --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/misconfig?enabled=false"
    ```
 
 ## 5. Trigger `SIGKILL` Recovery & Real `OOM 137`
@@ -65,14 +65,14 @@ The app exposes two on-demand routes backed by the top-level function `burn_cpu_
 ### Hard Lockup → `SIGKILL` Recovery
 1. Trigger the unbounded loop in the background:
    ```powershell
-   curl -k --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/infinite-loop"
+   curl.exe -k --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/infinite-loop"
    ```
-2. In **Control Panel**, open **Restart → Kill (SIGKILL)** on `Your App`, confirm the inline prompt, and verify the container restarts cleanly back to healthy baseline serving.
+2. In **Control Panel**, click **Force Kill (SIGKILL)** on `Your App`, confirm the inline prompt, and verify the container restarts cleanly back to healthy baseline serving.
 
 ### Memory Spike → `OOM 137`
 1. With **Tiny VPS (`512 MB` + Swap-Lock)** active, trigger a `620 MB` RSS allocation (touches every 4 KiB page):
    ```powershell
-   curl -k --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/memory-spike?mb=620&hold_seconds=10"
+   curl.exe -k --resolve buggy-demo.internal:443:127.0.0.1 "https://buggy-demo.internal/bug/memory-spike?mb=620&hold_seconds=10"
    ```
 2. Watch **Control Panel**: Docker kills the process immediately without swapping, and Mission Control displays the rose **`OOM 137`** badge.
 3. Click **Start** on `Your App` to recover cleanly.

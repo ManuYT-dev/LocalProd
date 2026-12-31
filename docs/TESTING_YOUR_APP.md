@@ -34,7 +34,7 @@ Or launch `.venv\Scripts\python.exe -m localprod ui`, open **Settings & Env**, s
    - Only one project stack claims ports `80`/`443` at a time. Switching projects while a stack is running prompts **Stop &lt;current&gt; &amp; Switch**.
 2. Open **Control Panel** to verify `Proxy & SSL (Caddy)` and `Your App` show running status, live CPU/RAM bars, and active ports.
 3. Trust the shared local Root CA **once** for all `*.internal` / `*.test` projects:
-   - Use **Smoke & Security → SSL Trust Helpers** (or run `.venv\Scripts\python.exe -m localprod trust-cert --export --path .\path\to\your-app`) and copy the command for your OS (Windows `Import-Certificate`, macOS `security add-trusted-cert`, Linux `update-ca-certificates`) plus the `127.0.0.1 myapp.internal` hosts entry.
+   - Use **Smoke & Security → OS Trust & Hosts Helpers** (or run `.venv\Scripts\python.exe -m localprod trust-cert --export --path .\path\to\your-app`) and copy the command for your OS (Windows `Import-Certificate`, macOS `security add-trusted-cert`, Linux `update-ca-certificates`) plus the `127.0.0.1 myapp.internal` hosts entry.
 4. *(Optional)* Toggle **LAN Access** on the **Proxy & SSL** row to test from a phone or tablet over `0.0.0.0:80/443` using the generated `sslip.io` URL and offline SVG QR code. Turn it back off on public Wi-Fi to restore safe `127.0.0.1` binding.
 
 > Framework reverse-proxy snippets (`SECURE_PROXY_SSL_HEADER`, `ProxyFix`, `--proxy-headers`, graceful `SIGTERM` handling) are documented in [docs/REFERENCE.md#framework-production-parity-wiring](REFERENCE.md#framework-production-parity-wiring).
@@ -43,8 +43,8 @@ Or launch `.venv\Scripts\python.exe -m localprod ui`, open **Settings & Env**, s
 
 1. Click **Smoke Test** in the Top Bar (or open **Smoke & Security**).
 2. **Core Smoke Checks** verify HTTP → HTTPS `301`/`308`, TLS certificate validity via Caddy's `root.crt`, configurable `/health` (or `/healthz`) fast `200 OK`, `X-Forwarded-Proto`, `Secure` cookies, `/static/` and `/media/` serving/upload round-trips, and Mailpit health when enabled.
-3. Click **Expanded Security Audit** to check `DEBUG=True`, `ALLOWED_HOSTS=*`, exposed internal ports (`8000`, `5432`, `6379`, `1025`), security headers (`HSTS`, `X-Content-Type-Options`, `X-Frame-Options` / CSP), CORS reflection, sensitive routes (`/.env`, `/.git/config`, `/__debug__/`), `404`/`500` stack-trace leaks, non-root execution, and compression/`Cache-Control`.
-4. Run the **Graceful Shutdown Probe** (`SIGTERM` with `stop_grace_period` vs. `SIGKILL`) under light load to confirm PID 1 forwards `SIGTERM` cleanly without dropping in-flight requests.
+3. Click **Run Security Audit** to check `DEBUG=True`, `ALLOWED_HOSTS=*`, exposed internal ports (`8000`, `5432`, `6379`, `1025`), security headers (`HSTS`, `X-Content-Type-Options`, `X-Frame-Options` / CSP), CORS reflection, sensitive routes (`/.env`, `/.git/config`, `/__debug__/`), `404`/`500` stack-trace leaks, non-root execution, and compression/`Cache-Control` (and, in Managed Mode, automatically execute the **`SIGTERM` Graceful Shutdown Probe**).
+4. Inspect the **Shutdown Drain Summary** (`SIGTERM` with `stop_grace_period` vs. `SIGKILL`) to confirm PID 1 forwards `SIGTERM` cleanly without dropping in-flight requests.
 
 ## 4. Record Realistic User Flows (or Import `.har`)
 

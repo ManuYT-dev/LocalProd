@@ -66,7 +66,7 @@ A lightweight, open-source **local production parity tester** for web frameworks
 - **Slow-Network Simulator (`toxiproxy` profile):** Opt-in `toxiproxy` sidecar wired between Caddy and upstream (`Off` / `4G` / `3G` profiles), working identically across Linux, macOS, Windows, Managed Mode, and Attach Mode without `NET_ADMIN` or `tc netem`.
 
 ## 7. Built-In Tutorials & Multi-Framework Demo Apps
-- Contextual in-UI tutorials, concise `README.md`, minimal test target container in `tests/fixtures/` (for early Docker integration tests), and one-click `examples/` apps across Wagtail/Django, Flask, FastAPI, Node.js, and Go.
+- Contextual in-UI tutorials, concise `README.md`, minimal test target container in `tests/fixtures/` (for early Docker integration tests), and one-click `examples/` apps across Wagtail/Django, Flask, FastAPI, Node.js, Go, and the intentional-bug Fault Lab (`buggy-demo`).
 
 ## 8. Stage 1 — Smoke Test, Healthcheck & Expanded Security Audit
 - **Core Checks:** Boot check, `http`→`https` `301`/`308`, TLS validation (using extracted `root.crt` directly when headless/testing), `Secure` cookies & `X-Forwarded-Proto`, `/static/` & `/media/` serving + upload permissions, optional Mailpit REST verification, optional 1-user Playwright JS/DOM smoke check.
@@ -110,6 +110,6 @@ localprod/
 ├── localprod/                  # Python package (cli.py, api/, docker/, config/, audit/, recorder/, load/, profiler/)
 ├── webui/                      # Templates, static/app.css (compiled Tailwind v4), vendor/ (Alpine, Chart, xterm), apiClient.js
 ├── presets/                    # wagtail, django, flask, fastapi presets
-├── examples/                   # Multi-framework demo apps (Wagtail/Django, Flask, FastAPI, Node, Go)
+├── examples/                   # Multi-framework demo apps (Wagtail/Django, Flask, FastAPI, Node, Go, buggy-demo Fault Lab)
 └── tests/                      # unit/, ui/, fixtures/ (minimal test container), integration/
 ```

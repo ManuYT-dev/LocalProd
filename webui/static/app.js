@@ -43,8 +43,8 @@
       body: "Non-secret variables persist in portable .localprod/project.yaml while Secret-flagged values stay isolated in git-ignored .localprod/.env.secrets (0600 permissions) and remain masked by default.",
     },
     demos: {
-      title: "Built-In Multi-Framework Demo Apps",
-      body: "Launch ready-made Wagtail/Django, Flask, FastAPI, Node.js, or Go parity targets with one click to test SSL, uploads, graceful SIGTERM draining, OOM 137 detection, and load limits.",
+      title: "Built-In Multi-Framework Demo Apps & Fault Lab",
+      body: "Launch ready-made Wagtail/Django, Flask, FastAPI, Node.js, Go parity targets—or the intentional-bug Buggy Demo (Fault Lab)—with one click to test SSL, uploads, graceful SIGTERM draining, OOM 137 detection, CPU loops, and load limits.",
     },
   };
 
