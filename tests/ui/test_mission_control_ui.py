@@ -765,6 +765,19 @@ def test_load_abort_profiler_history_and_tutorials(ui_page: Page) -> None:
     after_diff_text = diff_tbody.inner_text()
     assert after_diff_text != before_diff_text
 
+    # Export pre-scrubbed debug .zip support bundle from Run History.
+    support_btn = ui_page.locator("#btn-export-support-bundle")
+    expect(support_btn).to_be_visible()
+    with ui_page.expect_download() as download_info:
+        support_btn.click()
+    download = download_info.value
+    assert download.suggested_filename.endswith(".zip")
+    expect(ui_page.locator("body")).to_contain_text("Exported pre-scrubbed support bundle")
+    hist_scroll_width = ui_page.evaluate("document.documentElement.scrollWidth")
+    assert hist_scroll_width <= 1024, (
+        f"Horizontal overflow on History view with Support Bundle button: {hist_scroll_width}"
+    )
+
     # 4. Dismiss contextual tutorial callout and re-open via ? Tutorials.
     tutorial_callout = ui_page.locator("#tutorial-callout")
     expect(tutorial_callout).to_be_visible()

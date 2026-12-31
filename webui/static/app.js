@@ -3788,6 +3788,32 @@
           }
         },
 
+        /**
+         * Export a 1-click pre-scrubbed debug `.zip` support bundle without secrets or host paths.
+         */
+        async exportSupportBundle() {
+          const slug = this.activeProjectSlug || "project";
+          try {
+            const bundle = await window.LocalProdApi.exportSupportBundle(slug);
+            const url = URL.createObjectURL(bundle.blob);
+            const anchor = document.createElement("a");
+            anchor.href = url;
+            anchor.download = bundle.filename || ("localprod-support-" + slug + ".zip");
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 500);
+
+            const redactionNote =
+              bundle.redactions > 0 ? ", " + bundle.redactions + " redaction(s)" : "";
+            this.lastExportInfo =
+              "Exported pre-scrubbed support bundle " + bundle.filename + " (.zip" + redactionNote + ").";
+            this.showToast(this.lastExportInfo, "emerald");
+          } catch (err) {
+            this.showToast(err instanceof Error ? err.message : String(err), "rose");
+          }
+        },
+
         // ---- View 7: Settings, Resource Presets & Env Secret-Split ----
 
         /**

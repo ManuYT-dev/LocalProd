@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -28,11 +30,14 @@ from localprod.cli_runner import (
     uninstall_localprod_state,
     write_ci_report,
 )
+from localprod.config.paths import safe_join
+from localprod.config.store import ENV_SECRETS_FILENAME, parse_env_secrets
 from localprod.docker.client import DockerError, DockerManager
 from localprod.docker.ssl_ca import build_trust_helpers, extract_root_ca
 from localprod.load.manager import LoadTestManager
 from localprod.models import LoadTestConfig, PersonaConfig, RunHistoryEntry, SmokeCheckItem
 from localprod.profiler.manager import ProfilerError, ProfilerManager
+from localprod.support.bundle import build_support_bundle
 
 app = typer.Typer(
     name="localprod",
@@ -632,6 +637,108 @@ def profile(
     console.print(
         f"[green]Captured {res.tool} profile {res.id}[/green] "
         f"({res.total_samples} samples, {len(res.hotspots)} hotspot(s))"
+    )
+
+
+@app.command("support-bundle")
+def support_bundle(
+    path: Annotated[
+        Path | None, typer.Option("--path", help="Target repository directory.")
+    ] = None,
+    slug: str | None = typer.Option(None, "--slug", help="Registered project slug."),
+    out: Annotated[
+        Path, typer.Option("--out", help="Output .zip support bundle path.")
+    ] = Path("localprod-support-bundle.zip"),
+) -> None:
+    """Export a pre-scrubbed debug `.zip` support bundle without secrets or host paths."""
+    console = _make_console()
+    try:
+        project, _, config_dir = load_cli_project(path, slug=slug)
+        secret_map: dict[str, str] = {}
+        secrets_path = safe_join(config_dir, ENV_SECRETS_FILENAME)
+        if secrets_path.is_file():
+            try:
+                secret_map.update(parse_env_secrets(secrets_path.read_text(encoding="utf-8")))
+            except OSError:
+                pass
+        for item in project.env_vars:
+            if item.is_secret and item.key not in secret_map:
+                env_val = os.environ.get(item.key, "")
+                if env_val:
+                    secret_map[item.key] = env_val
+
+        stage1_audit: dict[str, object] | None = None
+        stage2_load_summary: dict[str, object] | None = None
+        hist_dir = safe_join(config_dir, "history")
+        if hist_dir.is_dir():
+            hist_entries: list[tuple[str, float, dict[str, object]]] = []
+            for hist_file in hist_dir.glob("*.json"):
+                try:
+                    raw = json.loads(hist_file.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        hist_entries.append(
+                            (
+                                str(raw.get("created_at", "")),
+                                hist_file.stat().st_mtime,
+                                raw,
+                            )
+                        )
+                except (OSError, ValueError):
+                    continue
+            hist_entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            for _, _, raw in hist_entries:
+                if stage1_audit is None and raw.get("kind") == "smoke":
+                    stage1_audit = raw
+                elif stage2_load_summary is None and raw.get("kind") == "load":
+                    stage2_load_summary = raw
+
+        docker_manager: DockerManager | None = None
+        try:
+            docker_manager = DockerManager()
+        except Exception:
+            docker_manager = None
+
+        bundle = build_support_bundle(
+            project,
+            secret_values=list(secret_map.values()),
+            secret_keys=list(secret_map.keys()),
+            config_dir=config_dir,
+            docker_manager=docker_manager,
+            stage1_audit=stage1_audit,
+            stage2_load_summary=stage2_load_summary,
+        )
+
+        out_path = out.expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_fd, tmp_name = tempfile.mkstemp(
+            prefix=".localprod-bundle-",
+            suffix=".tmp",
+            dir=str(out_path.parent),
+        )
+        try:
+            with os.fdopen(tmp_fd, "wb") as handle:
+                handle.write(bundle.zip_bytes)
+                handle.flush()
+            os.replace(tmp_name, out_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    except (CliConfigError, ValueError, OSError) as exc:
+        console.print(f"[bold red]Support bundle error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    total_redactions = sum(bundle.redaction_counts.values())
+    console.print(
+        Panel.fit(
+            f"[bold green]Exported support bundle[/bold green]\n"
+            f"Path: [cyan]{out_path}[/cyan]\n"
+            f"Entries: {len(bundle.entries)} · Size: {len(bundle.zip_bytes)} bytes "
+            f"· Redactions: {total_redactions}",
+            border_style="green",
+        )
     )
 
 

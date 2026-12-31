@@ -653,6 +653,18 @@
                     </svg>
                     <span>View Generated Caddyfile</span>
                   </button>
+                  <button
+                    type="button"
+                    id="btn-control-support-bundle"
+                    class="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-500/10 px-2 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-500/20 dark:border-[#10B981]/50 dark:bg-[#10B981]/10 dark:text-[#10B981]"
+                    title="Export pre-scrubbed debug .zip support bundle (no secrets or host paths)"
+                    x-on:click="exportSupportBundle()"
+                  >
+                    <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
+                    </svg>
+                    <span>Support Bundle</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -2618,6 +2630,15 @@
                     x-on:click="exportRunReport('json')"
                   >
                     Export JSON
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-export-support-bundle"
+                    class="h-7 rounded-md border border-emerald-500/50 bg-emerald-500/10 px-2.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-500/20 dark:border-[#10B981]/50 dark:bg-[#10B981]/10 dark:text-[#10B981]"
+                    title="Export pre-scrubbed debug .zip support bundle (no secrets or host paths)"
+                    x-on:click="exportSupportBundle()"
+                  >
+                    Support Bundle (.zip)
                   </button>
                 </div>
               </div>

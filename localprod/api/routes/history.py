@@ -5,13 +5,21 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from pydantic import Field
 
-from localprod.api.routes.recorder import _get_store, _load_project_or_http_error
+from localprod.api.routes.recorder import (
+    _get_store,
+    _load_project_or_http_error,
+    _resolve_config_dir,
+    collect_project_secrets_for_scrubber,
+)
 from localprod.api.security import require_auth
 from localprod.history.exporter import export_report
 from localprod.history.store import HistoryStore, compare_runs
 from localprod.models import LocalProdModel, RunHistoryEntry
+from localprod.support.bundle import build_support_bundle
 
 router = APIRouter(prefix="/api/projects", tags=["history"])
 
@@ -142,6 +150,82 @@ async def export_history_report(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return export_report(valid_slug, run_a, run_b, payload.format)
+
+
+@router.post(
+    "/{slug}/support-bundle",
+    dependencies=[Depends(require_auth)],
+)
+async def export_support_bundle(slug: str, request: Request) -> Response:
+    """Export an allowlisted, pre-scrubbed debug `.zip` support bundle in memory."""
+    store = _get_store(request)
+    hstore = _get_history_store(request)
+    valid_slug, project = _load_project_or_http_error(store, slug)
+    config_dir = _resolve_config_dir(store, valid_slug)
+
+    session_auth = getattr(request.app.state, "session_auth", None)
+    docker_manager = getattr(request.app.state, "docker_manager", None)
+    load_manager = getattr(request.app.state, "load_manager", None)
+    profiler_manager = getattr(request.app.state, "profiler_manager", None)
+
+    def _build() -> Response:
+        secret_keys, secret_values = collect_project_secrets_for_scrubber(store, valid_slug)
+        extra_secrets: list[str] = []
+        if session_auth is not None:
+            for attr in ("token", "csrf_token"):
+                val = getattr(session_auth, attr, "")
+                if isinstance(val, str) and val:
+                    extra_secrets.append(val)
+
+        entries = hstore.list_entries(valid_slug)
+        stage1_audit: Any | None = next(
+            (e.model_dump(mode="json") for e in entries if e.kind == "smoke"),
+            None,
+        )
+        stage2_load_summary: Any | None = None
+        if load_manager is not None:
+            try:
+                stage2_load_summary = load_manager.get_last_result(valid_slug)
+            except Exception:
+                stage2_load_summary = None
+        if stage2_load_summary is None:
+            stage2_load_summary = next(
+                (e.model_dump(mode="json") for e in entries if e.kind == "load"),
+                None,
+            )
+
+        flamegraph_svg: str | None = None
+        if profiler_manager is not None:
+            try:
+                latest_profile = profiler_manager.get_latest(valid_slug)
+                if latest_profile is not None and latest_profile.flamegraph_svg:
+                    flamegraph_svg = latest_profile.flamegraph_svg
+            except Exception:
+                flamegraph_svg = None
+
+        bundle = build_support_bundle(
+            project,
+            secret_values=secret_values,
+            secret_keys=secret_keys,
+            extra_secret_values=extra_secrets,
+            config_dir=config_dir,
+            docker_manager=docker_manager,
+            log_tail=200,
+            stage1_audit=stage1_audit,
+            stage2_load_summary=stage2_load_summary,
+            flamegraph_svg=flamegraph_svg,
+        )
+        total_redactions = sum(bundle.redaction_counts.values())
+        return Response(
+            content=bundle.zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{bundle.filename}"',
+                "X-LocalProd-Redactions": str(total_redactions),
+            },
+        )
+
+    return await run_in_threadpool(_build)
 
 
 __all__ = ["router"]

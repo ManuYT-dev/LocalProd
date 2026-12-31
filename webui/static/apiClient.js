@@ -11,6 +11,98 @@
     return JSON.parse(JSON.stringify(value));
   }
 
+  /**
+   * Compute standard IEEE 802.3 CRC-32 for a Uint8Array (pure JS, zero dependencies).
+   * @param {Uint8Array} bytes
+   * @returns {number}
+   */
+  function crc32(bytes) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i += 1) {
+      crc ^= bytes[i];
+      for (let bit = 0; bit < 8; bit += 1) {
+        const mask = -(crc & 1);
+        crc = (crc >>> 1) ^ (0xedb88320 & mask);
+      }
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  /**
+   * Build a valid Stored (uncompressed) PKZIP archive Blob entirely in memory.
+   * @param {Array<{name: string, content: string}>} files
+   * @returns {Blob}
+   */
+  function buildStoredZip(files) {
+    const encoder = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    files.forEach((file) => {
+      const nameBytes = encoder.encode(file.name);
+      const dataBytes = encoder.encode(file.content);
+      const crc = crc32(dataBytes);
+
+      const localHeader = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(localHeader.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true);
+      lv.setUint16(8, 0, true);
+      lv.setUint16(10, 0, true);
+      lv.setUint16(12, 0x0021, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, dataBytes.length, true);
+      lv.setUint32(22, dataBytes.length, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+      localHeader.set(nameBytes, 30);
+
+      localParts.push(localHeader, dataBytes);
+
+      const centralHeader = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(centralHeader.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, 0, true);
+      cv.setUint16(14, 0x0021, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, dataBytes.length, true);
+      cv.setUint32(24, dataBytes.length, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      centralHeader.set(nameBytes, 46);
+
+      centralParts.push(centralHeader);
+      offset += localHeader.length + dataBytes.length;
+    });
+
+    const centralSize = centralParts.reduce((acc, part) => acc + part.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, files.length, true);
+    ev.setUint16(10, files.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    return new Blob(localParts.concat(centralParts, [eocd]), {
+      type: "application/zip",
+    });
+  }
+
   class LocalProdApiClient {
     /**
      * @param {object} [options]
@@ -2282,6 +2374,151 @@
         },
         { fallbackOn404: false }
       );
+    }
+
+    /**
+     * Export an allowlisted, pre-scrubbed debug `.zip` support bundle.
+     * In `?mock=1` mode, builds a valid Stored PKZIP archive in pure JS with zero secrets or host paths.
+     * @param {string} slug
+     * @returns {Promise<{filename: string, blob: Blob, redactions: number}>}
+     */
+    async exportSupportBundle(slug) {
+      const safeSlug = String(slug || "project").replace(/[^a-z0-9_-]/gi, "-") || "project";
+      const defaultFilename = "localprod-support-" + safeSlug + ".zip";
+
+      if (this.isMockMode()) {
+        const state = this._ensureMockState();
+        const project = (state.projects || []).find((p) => p.slug === slug) ||
+          (state.projects || [])[0] || {
+            slug: safeSlug,
+            mode: "managed",
+            framework: "wagtail",
+            domain: safeSlug + ".internal",
+          };
+        const caddyText =
+          (state.caddyfile_preview && state.caddyfile_preview[project.slug]) ||
+          project.domain + " {\n  tls internal\n  request_body {\n    max_size 10MB\n  }\n}\n";
+        const proxyLogs =
+          (state.logs && state.logs[project.slug] && state.logs[project.slug].proxy) ||
+          ["[INFO] local CA certificate ready", "Authorization: [REDACTED]"];
+        const auditEntry =
+          (state.history || []).find((entry) => entry.kind === "smoke") || {
+            id: "mock-smoke",
+            kind: "smoke",
+            summary: "Stage 1 smoke audit snapshot",
+          };
+        const loadEntry =
+          (state.history || []).find((entry) => entry.kind === "load") || {
+            id: "mock-load",
+            kind: "load",
+            summary: "Stage 2 load summary snapshot",
+          };
+        const redactionCounts = {
+          authorization: 1,
+          cookies: 1,
+          csrf_tokens: 1,
+          passwords: 1,
+          env_secrets: 1,
+          home_paths: 1,
+        };
+        const totalRedactions = 6;
+        const manifest = {
+          schema_version: "1",
+          project_slug: safeSlug,
+          mode: project.mode || "managed",
+          framework: project.framework || "wagtail",
+          domain: project.domain || safeSlug + ".internal",
+          generated_at: new Date().toISOString(),
+          included_entries: [
+            "manifest.json",
+            "config/project.yaml",
+            "config/Caddyfile",
+            "diagnostics/stage1_audit.json",
+            "diagnostics/stage2_load_summary.json",
+            "logs/proxy.log",
+          ],
+          redaction_counts: redactionCounts,
+        };
+        const yamlText = [
+          "slug: " + safeSlug,
+          "mode: " + (project.mode || "managed"),
+          "framework: " + (project.framework || "wagtail"),
+          "path: <USER_HOME>/projects/" + safeSlug,
+          "env_vars:",
+          "  - key: SECRET_KEY",
+          "    value: null",
+          "    is_secret: true",
+          "    storage_target: .env.secrets",
+        ].join("\n") + "\n";
+
+        const files = [
+          { name: "manifest.json", content: JSON.stringify(manifest, null, 2) + "\n" },
+          { name: "config/project.yaml", content: yamlText },
+          { name: "config/Caddyfile", content: caddyText },
+          {
+            name: "diagnostics/stage1_audit.json",
+            content: JSON.stringify(auditEntry, null, 2) + "\n",
+          },
+          {
+            name: "diagnostics/stage2_load_summary.json",
+            content: JSON.stringify(loadEntry, null, 2) + "\n",
+          },
+          {
+            name: "logs/proxy.log",
+            content:
+              proxyLogs
+                .concat([
+                  "Authorization: [REDACTED]",
+                  "Cookie: [REDACTED]",
+                  "Loaded config from <USER_HOME>/.localprod",
+                ])
+                .join("\n") + "\n",
+          },
+        ];
+
+        return {
+          filename: defaultFilename,
+          blob: buildStoredZip(files),
+          redactions: totalRedactions,
+        };
+      }
+
+      const headers = this._buildHeaders(true, true);
+      headers.Accept = "application/zip";
+      const response = await window.fetch(
+        "/api/projects/" + encodeURIComponent(slug) + "/support-bundle",
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: headers,
+          body: JSON.stringify({}),
+        }
+      );
+      if (!response.ok) {
+        let detail = "HTTP " + response.status;
+        try {
+          const errPayload = await response.json();
+          if (errPayload && errPayload.detail) {
+            detail =
+              typeof errPayload.detail === "string"
+                ? errPayload.detail
+                : JSON.stringify(errPayload.detail);
+          }
+        } catch (_parseErr) {
+          // Keep HTTP status detail on non-JSON failure responses.
+        }
+        throw new Error("Support bundle export failed: " + detail);
+      }
+
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const filenameMatch = /filename="?([^";\r\n]+)"?/i.exec(disposition);
+      const filename = filenameMatch && filenameMatch[1] ? filenameMatch[1] : defaultFilename;
+      const redactions = Number.parseInt(
+        response.headers.get("X-LocalProd-Redactions") || "0",
+        10
+      ) || 0;
+      const blob = await response.blob();
+      return { filename: filename, blob: blob, redactions: redactions };
     }
   }
 
