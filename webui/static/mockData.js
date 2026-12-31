@@ -719,11 +719,15 @@
       "wagtail-blog": {
         "proxy": [
           "2026-12-25T20:30:01Z INFO tls.obtain local CA certificate ready for blog.internal",
-          "2026-12-25T20:30:02Z INFO http.log.access GET /health 200 9.4ms"
+          "2026-12-25T20:30:02Z INFO http.log.access GET /health 200 9.4ms",
+          "2026-12-25T20:32:11Z ERROR http.log.access POST /admin/images/multiple/add/ 504 10012.4ms upstream gateway timeout",
+          "2026-12-25T20:32:18Z ERROR http.log.access GET /search/?query=gunicorn 502 842.1ms bad gateway"
         ],
         "app": [
           "2026-12-25T20:30:00Z [INFO] Listening at: 0.0.0.0:8000 (workers=2)",
-          "2026-12-25T20:31:45Z [WARN] CPU quota throttled (nr_throttled=42)"
+          "2026-12-25T20:31:45Z [WARN] CPU quota throttled (nr_throttled=42)",
+          "2026-12-25T20:32:11Z [ERROR] Worker timeout handling POST /admin/images/multiple/add/ (504)",
+          "2026-12-25T20:32:18Z [ERROR] Connection reset on GET /search/?query=gunicorn (502)"
         ],
         "worker": [
           "2026-12-25T20:31:50Z [ERROR] Process 'ForkPoolWorker-2' exited with signal 9 (OOMKilled exit 137)"

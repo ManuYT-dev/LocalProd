@@ -299,6 +299,84 @@ def test_control_panel_badges_drawers_and_confirmations(ui_page: Page) -> None:
     expect(caddy_modal).to_be_hidden()
 
 
+def test_logs_drawer_filtering_and_failure_jump(ui_page: Page) -> None:
+    """Verify #drawer-logs severity/regex filtering, invalid regex safety, and log jump."""
+    app_row = ui_page.locator('[data-service-row="app"]')
+    logs_drawer = ui_page.locator("#drawer-logs")
+    regex_toggle = ui_page.locator("#btn-logs-regex-toggle")
+    filter_input = ui_page.locator("#input-logs-filter")
+    regex_error = ui_page.locator("#logs-regex-error")
+
+    # 1. Open app logs and verify severity pills filter lines accurately.
+    app_row.get_by_role("button", name="Logs").click()
+    expect(logs_drawer).to_be_visible()
+    expect(logs_drawer).to_contain_text("4 / 4 line(s)")
+
+    ui_page.locator("#btn-logs-sev-error").click()
+    expect(logs_drawer).to_contain_text("2 / 4 line(s)")
+    expect(logs_drawer).to_contain_text(
+        "Worker timeout handling POST /admin/images/multiple/add/ (504)"
+    )
+    expect(logs_drawer).not_to_contain_text("CPU quota throttled")
+    expect(logs_drawer).not_to_contain_text("Listening at: 0.0.0.0:8000")
+
+    ui_page.locator("#btn-logs-sev-warn").click()
+    expect(logs_drawer).to_contain_text("1 / 4 line(s)")
+    expect(logs_drawer).to_contain_text("CPU quota throttled")
+    expect(logs_drawer).not_to_contain_text("Worker timeout handling")
+
+    ui_page.locator("#btn-logs-sev-info").click()
+    expect(logs_drawer).to_contain_text("1 / 4 line(s)")
+    expect(logs_drawer).to_contain_text("Listening at: 0.0.0.0:8000")
+    expect(logs_drawer).not_to_contain_text("CPU quota throttled")
+
+    ui_page.locator("#btn-logs-sev-all").click()
+    expect(logs_drawer).to_contain_text("4 / 4 line(s)")
+
+    # 2. Invalid regex displays inline alert without console/page errors.
+    regex_toggle.click()
+    expect(regex_toggle).to_have_attribute("aria-pressed", "true")
+    filter_input.fill("[unclosed")
+    expect(regex_error).to_be_visible()
+    expect(logs_drawer).to_contain_text("0 / 4 line(s)")
+
+    # 3. Valid regex matches multiple lines cleanly.
+    filter_input.fill("Listening|502")
+    expect(regex_error).to_be_hidden()
+    expect(logs_drawer).to_contain_text("2 / 4 line(s)")
+    expect(logs_drawer).to_contain_text("Listening at: 0.0.0.0:8000")
+    expect(logs_drawer).to_contain_text("Connection reset on GET /search/?query=gunicorn (502)")
+
+    ui_page.locator("#btn-logs-close").click()
+    expect(logs_drawer).to_be_hidden()
+
+    # 4. Expand fail-1 in #sample-failure-inspector and jump to Proxy Logs.
+    ui_page.locator('[data-nav-tab="load"]').click()
+    expect(ui_page.locator("#view-load")).to_be_visible()
+
+    fail_row = ui_page.locator('#sample-failure-inspector [data-failure-id="fail-1"]')
+    fail_row.locator("button").first.click()
+    jump_proxy_btn = fail_row.locator('[data-jump-logs="proxy"]')
+    expect(jump_proxy_btn).to_be_visible()
+    jump_proxy_btn.click()
+
+    expect(logs_drawer).to_be_visible()
+    expect(ui_page.locator("#drawer-logs-title")).to_contain_text("Proxy")
+    expect(filter_input).to_have_value(re.compile(r"20:32:11"))
+    highlighted = logs_drawer.locator('[data-log-highlighted="true"]')
+    expect(highlighted).to_have_count(1)
+    expect(highlighted).to_be_visible()
+    expect(highlighted).to_contain_text("504")
+    expect(highlighted).to_contain_text("/admin/images/multiple/add/")
+
+    scroll_width = ui_page.evaluate("document.documentElement.scrollWidth")
+    assert scroll_width <= 1024, (
+        f"Horizontal overflow with Logs drawer open: scrollWidth={scroll_width} > 1024"
+    )
+    ui_page.locator("#btn-logs-close").click()
+    expect(logs_drawer).to_be_hidden()
+
+
 def test_attach_mode_disables_lifecycle_and_limits(ui_page: Page) -> None:
     """Attach Mode disables Your App lifecycle buttons and Settings build/resource limits."""
     # Switch to the Attach Mode project (fastapi-api).
@@ -588,7 +666,7 @@ def test_load_abort_profiler_history_and_tutorials(ui_page: Page) -> None:
 
     # Expand a sample failure row and verify redacted excerpt.
     first_failure = ui_page.locator("#sample-failure-inspector [data-failure-id]").first
-    first_failure.locator("button").click()
+    first_failure.locator("button").first.click()
     excerpt = first_failure.locator("pre")
     expect(excerpt).to_be_visible()
     expect(excerpt).to_contain_text("[REDACTED]")

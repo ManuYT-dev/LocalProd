@@ -2191,7 +2191,27 @@
                       x-show="expandedFailureId === fail.id"
                       class="border-t border-slate-200 px-3 py-2 dark:border-[#1E293B]"
                     >
-                      <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Redacted Excerpt</div>
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Redacted Excerpt</div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-jump-logs="proxy"
+                            class="inline-flex h-6 items-center gap-1 rounded border border-cyan-500/50 bg-cyan-500/10 px-2 font-mono text-[10px] font-medium text-cyan-800 transition hover:bg-cyan-500/20 dark:border-[#22D3EE]/50 dark:bg-[#22D3EE]/10 dark:text-[#22D3EE]"
+                            x-on:click="jumpToFailureLogs(fail, 'proxy')"
+                          >
+                            Jump to Proxy Logs
+                          </button>
+                          <button
+                            type="button"
+                            data-jump-logs="app"
+                            class="inline-flex h-6 items-center gap-1 rounded border border-slate-300 bg-white px-2 font-mono text-[10px] font-medium text-slate-700 transition hover:border-[#22D3EE]/60 hover:text-cyan-700 dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-200 dark:hover:border-[#22D3EE]/60 dark:hover:text-[#22D3EE]"
+                            x-on:click="jumpToFailureLogs(fail, 'app')"
+                          >
+                            Jump to App Logs
+                          </button>
+                        </div>
+                      </div>
                       <pre class="mt-1 overflow-x-auto rounded border border-slate-200 bg-white p-2 font-mono text-[11px] text-rose-700 dark:border-[#1E293B] dark:bg-[#121826] dark:text-amber-300" x-text="fail.redacted_snippet"></pre>
                     </div>
                   </div>
@@ -3358,7 +3378,7 @@
               Logs — <span x-text="logsDrawer.serviceName"></span>
             </h2>
             <p class="font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
-              <span x-text="activeProjectSlug"></span> · <span x-text="activeLogLines.length + ' line(s)'"></span>
+              <span x-text="activeProjectSlug"></span> · <span x-text="filteredLogLines.length + ' / ' + activeLogLines.length + ' line(s)'"></span>
             </p>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
@@ -3397,12 +3417,104 @@
             </button>
           </div>
         </div>
+        <div class="space-y-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 dark:border-[#1E293B] dark:bg-[#0B0F17]/60">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter logs by severity">
+              <button
+                type="button"
+                id="btn-logs-sev-all"
+                class="h-6 rounded border px-2 font-mono text-[10px] font-semibold uppercase transition"
+                x-bind:aria-pressed="(logsSeverityFilter === 'all').toString()"
+                x-bind:class="logsSeverityFilter === 'all' ? 'border-[#22D3EE]/70 bg-[#22D3EE]/15 text-cyan-800 dark:text-[#22D3EE]' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100 dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-300 dark:hover:bg-[#1E293B]'"
+                x-on:click="logsSeverityFilter = 'all'"
+              >
+                All
+              </button>
+              <button
+                type="button"
+                id="btn-logs-sev-error"
+                class="h-6 rounded border px-2 font-mono text-[10px] font-semibold uppercase transition"
+                x-bind:aria-pressed="(logsSeverityFilter === 'error').toString()"
+                x-bind:class="logsSeverityFilter === 'error' ? 'border-[#F43F5E]/70 bg-[#F43F5E]/15 text-rose-700 dark:text-[#F43F5E]' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100 dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-300 dark:hover:bg-[#1E293B]'"
+                x-on:click="logsSeverityFilter = 'error'"
+              >
+                ERROR
+              </button>
+              <button
+                type="button"
+                id="btn-logs-sev-warn"
+                class="h-6 rounded border px-2 font-mono text-[10px] font-semibold uppercase transition"
+                x-bind:aria-pressed="(logsSeverityFilter === 'warn').toString()"
+                x-bind:class="logsSeverityFilter === 'warn' ? 'border-[#F59E0B]/70 bg-[#F59E0B]/15 text-amber-800 dark:text-[#F59E0B]' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100 dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-300 dark:hover:bg-[#1E293B]'"
+                x-on:click="logsSeverityFilter = 'warn'"
+              >
+                WARN
+              </button>
+              <button
+                type="button"
+                id="btn-logs-sev-info"
+                class="h-6 rounded border px-2 font-mono text-[10px] font-semibold uppercase transition"
+                x-bind:aria-pressed="(logsSeverityFilter === 'info').toString()"
+                x-bind:class="logsSeverityFilter === 'info' ? 'border-[#10B981]/70 bg-[#10B981]/15 text-emerald-800 dark:text-[#10B981]' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100 dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-300 dark:hover:bg-[#1E293B]'"
+                x-on:click="logsSeverityFilter = 'info'"
+              >
+                INFO
+              </button>
+            </div>
+            <button
+              type="button"
+              x-cloak
+              x-show="logsSeverityFilter !== 'all' || logsQuery || logsRegexMode || logsHighlightTimestamp"
+              class="font-mono text-[10px] text-cyan-700 underline-offset-2 hover:underline dark:text-[#22D3EE]"
+              x-on:click="resetLogsFilters()"
+            >
+              Reset filters
+            </button>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <label for="input-logs-filter" class="sr-only">Filter logs</label>
+            <input
+              type="text"
+              id="input-logs-filter"
+              class="h-7 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-[#22D3EE] focus:outline-none dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-100"
+              placeholder="Filter logs..."
+              x-model="logsQuery"
+            />
+            <button
+              type="button"
+              id="btn-logs-regex-toggle"
+              class="h-7 shrink-0 rounded-md border px-2 font-mono text-[10px] font-semibold uppercase transition"
+              x-bind:aria-pressed="logsRegexMode.toString()"
+              x-bind:class="logsRegexMode ? 'border-[#22D3EE]/70 bg-[#22D3EE]/15 text-cyan-800 dark:text-[#22D3EE]' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100 dark:border-[#1E293B] dark:bg-[#121826] dark:text-slate-300 dark:hover:bg-[#1E293B]'"
+              x-on:click="toggleLogsRegex()"
+            >
+              Regex
+            </button>
+          </div>
+          <div
+            x-cloak
+            x-show="logsRegexError"
+            id="logs-regex-error"
+            role="alert"
+            class="rounded border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-2 py-1 font-mono text-[10px] text-rose-700 dark:text-[#F43F5E]"
+            x-text="'Invalid regex: ' + logsRegexError"
+          ></div>
+        </div>
         <div class="flex-1 overflow-auto bg-slate-50 p-3 font-mono text-[11px] leading-relaxed tabular-nums dark:bg-[#0B0F17]">
-          <template x-if="activeLogLines.length === 0">
-            <div class="text-slate-500 dark:text-slate-400">No log lines in buffer.</div>
+          <template x-if="filteredLogLines.length === 0">
+            <div
+              class="text-slate-500 dark:text-slate-400"
+              x-text="logsRegexError ? 'Fix the regular expression to resume filtering.' : (activeLogLines.length === 0 ? 'No log lines in buffer.' : 'No log lines match the active filters.')"
+            ></div>
           </template>
-          <template x-for="(line, idx) in activeLogLines" x-bind:key="idx">
-            <div class="whitespace-pre-wrap break-all py-0.5" x-bind:class="logLineClass(line)" x-text="line"></div>
+          <template x-for="entry in filteredLogLines" x-bind:key="entry.idx">
+            <div
+              class="whitespace-pre-wrap break-all py-0.5"
+              x-bind:data-log-highlighted="entry.highlighted ? 'true' : 'false'"
+              x-bind:data-log-severity="entry.severity"
+              x-bind:class="[logLineClass(entry.text), entry.highlighted ? 'rounded bg-[#22D3EE]/15 px-1.5 ring-1 ring-[#22D3EE]/50' : '']"
+              x-text="entry.text"
+            ></div>
           </template>
         </div>
       </div>

@@ -315,6 +315,10 @@
           serviceId: "",
           serviceName: "",
         },
+        logsSeverityFilter: "all",
+        logsQuery: "",
+        logsRegexMode: false,
+        logsHighlightTimestamp: "",
         _logStreamHandle: null,
         _shellMountSeq: 0,
         shellDrawer: {
@@ -611,6 +615,75 @@
             return [];
           }
           return projectLogs[this.logsDrawer.serviceId] || [];
+        },
+
+        /**
+         * Validate the active regex filter expression without throwing into Alpine.
+         * @returns {string}
+         */
+        get logsRegexError() {
+          if (!this.logsRegexMode) {
+            return "";
+          }
+          const rawQuery = String(this.logsQuery || "").trim();
+          if (!rawQuery) {
+            return "";
+          }
+          try {
+            new RegExp(rawQuery, "i");
+            return "";
+          } catch (err) {
+            return err && err.message ? String(err.message) : "Invalid regular expression";
+          }
+        },
+
+        /**
+         * Filtered and annotated log entries for the Logs drawer.
+         * @returns {Array<{idx: number, text: string, severity: string, highlighted: boolean}>}
+         */
+        get filteredLogLines() {
+          const lines = this.activeLogLines;
+          const severityFilter = this.logsSeverityFilter || "all";
+          const rawQuery = String(this.logsQuery || "").trim();
+          const highlight = String(this.logsHighlightTimestamp || "");
+          let compiledRegex = null;
+
+          if (rawQuery && this.logsRegexMode) {
+            if (this.logsRegexError) {
+              return [];
+            }
+            try {
+              compiledRegex = new RegExp(rawQuery, "i");
+            } catch (_err) {
+              return [];
+            }
+          }
+
+          const loweredQuery = rawQuery.toLowerCase();
+          const result = [];
+          for (let idx = 0; idx < lines.length; idx += 1) {
+            const text = String(lines[idx] == null ? "" : lines[idx]);
+            const severity = this.classifyLogSeverity(text);
+            if (severityFilter !== "all" && severity !== severityFilter) {
+              continue;
+            }
+            if (rawQuery) {
+              if (compiledRegex) {
+                if (!compiledRegex.test(text)) {
+                  continue;
+                }
+              } else if (!text.toLowerCase().includes(loweredQuery)) {
+                continue;
+              }
+            }
+            result.push({
+              idx: idx,
+              text: text,
+              severity: severity,
+              highlighted: Boolean(highlight && text.includes(highlight)),
+            });
+          }
+          return result;
         },
 
         /**
@@ -1401,19 +1474,54 @@
         },
 
         /**
+         * Classify a raw log line into a canonical severity bucket.
+         * @param {string} line
+         * @returns {"error"|"warn"|"info"|"other"}
+         */
+        classifyLogSeverity(line) {
+          const text = String(line || "");
+          const lower = text.toLowerCase();
+          if (
+            lower.includes("oomkilled") ||
+            lower.includes("exit 137") ||
+            /\b137\b/.test(text) ||
+            lower.includes("[error]") ||
+            /\berror\b/i.test(text) ||
+            /\b(502|504)\b/.test(text)
+          ) {
+            return "error";
+          }
+          if (
+            lower.includes("[warn]") ||
+            /\bwarn\b/i.test(text) ||
+            lower.includes("throttled")
+          ) {
+            return "warn";
+          }
+          if (
+            lower.includes("[info]") ||
+            /\binfo\b/i.test(text) ||
+            lower.includes("ready")
+          ) {
+            return "info";
+          }
+          return "other";
+        },
+
+        /**
          * Return styling classes for a single log line based on severity tokens.
          * @param {string} line
          * @returns {string}
          */
         logLineClass(line) {
-          const text = String(line || "");
-          if (text.includes("OOMKilled") || text.includes("137") || text.includes("[ERROR]") || text.includes("ERROR")) {
+          const severity = this.classifyLogSeverity(line);
+          if (severity === "error") {
             return "text-rose-600 dark:text-[#F43F5E]";
           }
-          if (text.includes("[WARN]") || text.includes("WARN") || text.includes("throttled")) {
+          if (severity === "warn") {
             return "text-amber-700 dark:text-[#F59E0B]";
           }
-          if (text.includes("[INFO]") || text.includes("INFO") || text.includes("ready")) {
+          if (severity === "info") {
             return "text-emerald-700 dark:text-[#10B981]";
           }
           return "text-slate-700 dark:text-slate-300";
@@ -1791,20 +1899,93 @@
         /**
          * Open the right-hand slide-over Logs drawer for a service row.
          * @param {object} svc
+         * @param {{deferStream?: boolean}} [options]
          */
-        openLogs(svc) {
+        openLogs(svc, options) {
           if (!svc) {
             return;
           }
+          const opts = options || {};
           this.logsCopied = false;
+          this.logsHighlightTimestamp = "";
           this.logsDrawer = {
             open: true,
             serviceId: svc.id,
             serviceName: svc.name,
           };
-          if (!this.mockMode) {
+          if (!this.mockMode && !opts.deferStream) {
             this._connectLiveLogStream(svc.id);
           }
+        },
+
+        /**
+         * Jump from a Sample Failure Inspector row into correlated service logs.
+         * @param {object} fail
+         * @param {string} targetRole
+         */
+        async jumpToFailureLogs(fail, targetRole) {
+          const target =
+            this.activeServices.find((item) => item.role === targetRole) ||
+            this.activeServices.find((item) => item.id === targetRole) ||
+            this.activeServices[0];
+          if (!target) {
+            return;
+          }
+          this.logsSeverityFilter = "all";
+          this.logsRegexMode = false;
+          this.openLogs(target, { deferStream: true });
+          if (!this.mockMode) {
+            await this._connectLiveLogStream(target.id);
+          }
+
+          const rawTs = fail && fail.timestamp ? String(fail.timestamp) : "";
+          const isoMatch = rawTs.match(/^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})/);
+          const timeMatch = rawTs.match(/(\d{2}:\d{2}:\d{2})/);
+          const isoSecond = isoMatch ? isoMatch[1] : "";
+          const hhmmss = timeMatch ? timeMatch[1] : "";
+          const hhmm = hhmmss ? hhmmss.slice(0, 5) : "";
+          const failPath = fail && fail.path ? String(fail.path) : "";
+          const lines = this.activeLogLines;
+
+          let targetToken = "";
+          if (isoSecond && lines.some((line) => String(line).includes(isoSecond))) {
+            targetToken = isoSecond;
+          } else if (hhmmss && lines.some((line) => String(line).includes(hhmmss))) {
+            targetToken = hhmmss;
+          } else if (hhmm && lines.some((line) => String(line).includes(hhmm))) {
+            targetToken = hhmm;
+          } else if (failPath && lines.some((line) => String(line).includes(failPath))) {
+            targetToken = failPath;
+          } else {
+            targetToken = hhmmss || isoSecond || "";
+          }
+
+          this.logsQuery = targetToken;
+          this.logsHighlightTimestamp = targetToken;
+
+          this.$nextTick(() => {
+            const el = document.querySelector('#drawer-logs [data-log-highlighted="true"]');
+            if (el && typeof el.scrollIntoView === "function") {
+              el.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+          });
+        },
+
+        /**
+         * Toggle regex matching mode for the Logs drawer filter input.
+         */
+        toggleLogsRegex() {
+          this.logsRegexMode = !this.logsRegexMode;
+        },
+
+        /**
+         * Reset Logs drawer severity, query, regex, and highlight state.
+         */
+        resetLogsFilters() {
+          this.logsSeverityFilter = "all";
+          this.logsQuery = "";
+          this.logsRegexMode = false;
+          this.logsHighlightTimestamp = "";
         },
 
         /**
@@ -1817,6 +1998,7 @@
             return;
           }
           this.logsCopied = false;
+          this.logsHighlightTimestamp = "";
           this.logsDrawer = {
             open: true,
             serviceId: target.id,
@@ -1838,14 +2020,16 @@
             this.logsByProject[this.activeProjectSlug] = {};
           }
           this.logsByProject[this.activeProjectSlug][this.logsDrawer.serviceId] = [];
+          this.logsHighlightTimestamp = "";
           this.showToast("Cleared displayed log buffer for " + this.logsDrawer.serviceName + ".", "cyan");
         },
 
         /**
-         * Copy visible Logs drawer contents to clipboard safely.
+         * Copy visible filtered Logs drawer contents to clipboard safely.
          */
         async copyLogs() {
-          const text = this.activeLogLines.join("\n");
+          const visible = this.filteredLogLines;
+          const text = visible.map((entry) => entry.text).join("\n");
           try {
             if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
               await navigator.clipboard.writeText(text);
@@ -1854,7 +2038,7 @@
             // Clipboard may be blocked in headless Chromium; still confirm UI feedback.
           }
           this.logsCopied = true;
-          this.showToast("Copied " + this.activeLogLines.length + " log line(s).", "emerald");
+          this.showToast("Copied " + visible.length + " log line(s).", "emerald");
         },
 
         /**
@@ -1862,6 +2046,7 @@
          */
         closeLogs() {
           this._stopLogStream();
+          this.logsHighlightTimestamp = "";
           this.logsDrawer.open = false;
         },
 
@@ -2027,7 +2212,9 @@
           this.workerInspectDrawer = null;
           this.caddyfileModalOpen = false;
           this.redactionModalOpen = false;
-          this.logsDrawer.open = false;
+          if (this.logsDrawer.open) {
+            this.closeLogs();
+          }
           if (this.shellDrawer.open) {
             this.closeShell();
           }
